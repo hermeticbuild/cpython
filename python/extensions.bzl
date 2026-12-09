@@ -6,6 +6,14 @@ load("//python/private:versions.bzl", "CPYTHON_RELEASES")
 
 _BUILD_FILE = Label("//:cpython.BUILD.bazel")
 _LIBFFI_BUILD_FILE = Label("//:libffi.BUILD.bazel")
+_JIT_LLVM_BUILD_FILE = Label("//python/private:jit_llvm.BUILD.bazel")
+
+# CPython 3.15's JIT generator uses LLVM 22. These are host tools for
+# generating stencils, independent of the LLVM toolchain that builds Python.
+_JIT_LLVM_ARCHIVES = {
+    "linux_amd64": "379f4a009e873c7dc0a9ef2593dab44d3da48ee5c4f05db1382f8cd18779d26d",
+    "linux_arm64": "9ddfbca0cd3fdb90b5c8d6bd35729d4769aca39659892ad5e1b1fb83dd272634",
+}
 
 def _python_impl(module_ctx):
     requested_versions = {}
@@ -33,9 +41,11 @@ def _python_impl(module_ctx):
             if source_tag.version not in SOURCE_ARCHIVE_VARS:
                 fail("Custom source archives require CPython " + ", ".join(SOURCE_ARCHIVE_VARS.keys()))
             if source_tag.version != "3.15" and (
-                source_tag.extra_frozen_modules_json != "{}"
+                source_tag.extra_frozen_modules_json != "{}" or
+                source_tag.jit_extra_headers or
+                source_tag.module_copts_json != "{}"
             ):
-                fail("Extra frozen modules require CPython 3.15")
+                fail("Extra frozen modules, JIT headers and module compiler flags require CPython 3.15")
             if source_tag.version in sources:
                 fail("CPython {} has more than one source archive".format(source_tag.version))
             if not source_tag.urls or len(source_tag.sha256) != 64 or any([
@@ -49,7 +59,23 @@ def _python_impl(module_ctx):
         if version not in root_requested_versions:
             fail("A CPython source archive must have a matching root version tag")
 
+    # CPython 3.15's JIT stencil generator runs with a separate host Python.
+    # Make that interpreter available even when consumers only request 3.15.
+    if "3.15" in requested_versions:
+        requested_versions["3.14"] = True
+
     if requested_versions:
+        # Declare both repositories alongside the Python repositories so their
+        # labels resolve even when a consumer selects an older Python version.
+        # Bazel only downloads the archive used by a JIT build.
+        for platform, sha256 in _JIT_LLVM_ARCHIVES.items():
+            http_archive(
+                name = "cpython_jit_llvm_" + platform,
+                build_file = _JIT_LLVM_BUILD_FILE,
+                sha256 = sha256,
+                urls = ["https://github.com/hermeticbuild/hermetic-llvm/releases/download/llvm-22.1.4-1/llvm-toolchain-minimal-22.1.4-{}-musl.tar.zst".format(platform.replace("_", "-"))],
+            )
+
         http_archive(
             name = "cpython_libffi",
             build_file = _LIBFFI_BUILD_FILE,
@@ -95,6 +121,8 @@ def _python_impl(module_ctx):
             windows_pyconfig_template = release.windows_pyconfig_template,
             pinned_source = source != None,
             extra_frozen_modules_json = source.extra_frozen_modules_json if source else "{}",
+            jit_extra_headers = source.jit_extra_headers if source else [],
+            module_copts_json = source.module_copts_json if source else "{}",
         )
 
     root_direct_deps = [
@@ -126,6 +154,8 @@ _source = tag_class(
         "sha256": attr.string(mandatory = True),
         "strip_prefix": attr.string(),
         "extra_frozen_modules_json": attr.string(default = "{}"),
+        "jit_extra_headers": attr.string_list(),
+        "module_copts_json": attr.string(default = "{}"),
     },
     doc = "Selects a checksum-pinned source archive and its additional build inputs.",
 )

@@ -93,6 +93,18 @@ use_repo(python, "python3_15")
 
 Only the root module may select a source archive. It must also request the
 matching Python version. A local archive overrides the URL for that version.
+For 3.15 only, the `source` tag can set `extra_frozen_modules_json`,
+`jit_extra_headers` and `module_copts_json` using the formats below.
+These settings take precedence over the corresponding `--repo_env` options
+and apply to local archives too.
+
+For 3.15 release sources, the build detects the frozen `linecache` module
+and the separate JIT entry object and unwind headers. The build also gives
+the interpreter loop in `_testinternalcapi` its own JIT entry symbol.
+No extra source settings are needed for these changes. GNU backtraces across
+JIT frames require a toolchain that links the libgcc frame registration
+functions. The default Linux toolchain uses static LLVM libunwind, so it
+supports the GDB JIT interface but lacks GNU backtraces across JIT frames.
 
 Custom source trees can request additional frozen modules using
 `--repo_env=CPYTHON_3_15_EXTRA_FROZEN_MODULES=<json>`, where the JSON object maps
@@ -100,6 +112,24 @@ an output path under `Python/frozen_modules/` to a two-element array of the
 module name and source path. For example,
 `{"Python/frozen_modules/example.h":["example","Lib/example.py"]}`.
 The default is an empty object. Pass the JSON as a single shell argument.
+
+On Linux x86-64 and AArch64 the 3.15 build enables the experimental JIT. Set
+`--@python3_15//:cpython_jit=false` to disable it. Custom source trees may set
+`CPYTHON_3_15_JIT_EXTRA_HEADERS` to a JSON array of header names to include in
+generated stencils, and `CPYTHON_3_15_MODULE_COPTS` to a JSON object mapping
+module names to additional compiler-flag arrays. Pass both as Bazel
+`--repo_env` values; the defaults are empty.
+
+The JIT generator runs using a separate host CPython 3.14 and pinned LLVM
+22.1.4 tools and Clang headers. A root module can use `override_repo` to replace
+`cpython_jit_llvm_linux_amd64` and `cpython_jit_llvm_linux_arm64` with its own
+minimal LLVM repositories. The generator reads the LLVM major version from
+the Clang resource directory. The default interpreter toolchain uses LLVM 22.
+The upstream generator warns that LLVM versions other than 21
+are unsupported. JIT builds require a Linux x86-64 or AArch64 execution host;
+the generator selects its tools for the execution architecture. Selecting 3.15
+automatically creates the 3.14 repository for this internal dependency; it
+does not need a separate `use_repo` entry.
 
 On POSIX platforms the runtime includes a shared libpython next to the Python
 executable.

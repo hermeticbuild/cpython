@@ -1,8 +1,10 @@
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@bazel_lib//lib:run_binary.bzl", "run_binary")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@cpython//python/private:build_metadata.bzl", "cpython_build_metadata")
 load("//bazel:extra_frozen_modules.bzl", "EXTRA_FROZEN_MODULES")
+load("//bazel:extra_module_copts.bzl", "EXTRA_MODULE_COPTS")
 load("@cpython//python/private:bundled_libraries.bzl", "bundled_libraries")
 load("@cpython//python/private:deepfreeze.bzl", "deepfreeze_sources")
 load("@cpython//python/private:install_only.bzl", "cpython_install_only")
@@ -20,6 +22,7 @@ load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:module_sources.bzl", "CPYTHON_MODULE_SOURCES")
 load("//bazel:release.bzl", "CPYTHON_RELEASE", "PYTHON_NEEDS_DEEPFREEZE", "PYTHON_RESOURCE_FIELD3", "PYTHON_SOABI", "PYTHON_VERSION")
 
@@ -29,6 +32,41 @@ package(
 )
 
 declare_cpython_target_config_settings()
+
+# Enable the CPython JIT by default on supported Linux targets.
+# --@python3_15//:cpython_jit=false selects the baseline interpreter.
+bool_flag(
+    name = "cpython_jit",
+    build_setting_default = True,
+)
+
+config_setting(
+    name = "cpython_linux_arm64_jit_disabled",
+    constraint_values = ["@platforms//cpu:aarch64", "@platforms//os:linux"],
+    flag_values = {":cpython_jit": "false"},
+)
+
+config_setting(
+    name = "cpython_linux_x86_64_jit_disabled",
+    constraint_values = ["@platforms//cpu:x86_64", "@platforms//os:linux"],
+    flag_values = {":cpython_jit": "false"},
+)
+
+CPYTHON_JIT_DEFINES = select({
+    ":cpython_linux_arm64_jit_disabled": [],
+    ":cpython_linux_x86_64_jit_disabled": [],
+    ":linux_arm64": ["_Py_TIER2=1", "_Py_JIT=1"],
+    ":linux_x86_64": ["_Py_TIER2=1", "_Py_JIT=1"],
+    "//conditions:default": [],
+}) if PYTHON_VERSION == "3.15" else []
+
+CPYTHON_JIT_SOURCES = select({
+    ":cpython_linux_arm64_jit_disabled": [],
+    ":cpython_linux_x86_64_jit_disabled": [],
+    ":linux_arm64": [":cpython_jit_stencils"],
+    ":linux_x86_64": [":cpython_jit_stencils"],
+    "//conditions:default": [],
+}) if PYTHON_VERSION == "3.15" else []
 
 C_STANDARD_COPTS = select({
     ":windows_arm64": ["/std:c11"],
@@ -238,6 +276,7 @@ SYSCONFIG_COMMON_BUILD_VARS = {
 
 cpython_sysconfig(
     name = "generated_sysconfig",
+    extra_nodist_defines = CPYTHON_JIT_DEFINES,
     build_details_schema = CPYTHON_RELEASE.build_details_schema or "",
     build_vars = select({
         ":darwin_arm64": merge_sysconfig_build_vars(SYSCONFIG_COMMON_BUILD_VARS, {
@@ -393,6 +432,7 @@ cc_library(
         "PC/**/*.h",
         "Python/**/*.h",
     ]) + [":pyconfig_h"],
+    defines = CPYTHON_JIT_DEFINES,
     includes = [
         ".",
         "Include",
@@ -436,7 +476,7 @@ cc_library(
         ":windows_x86_64": ["PC"],
         "//conditions:default": [],
     }),
-    defines = select({
+    defines = CPYTHON_JIT_DEFINES + select({
         ":windows_arm64": WINDOWS_BOOTSTRAP_DEFINES,
         ":windows_x86_64": WINDOWS_BOOTSTRAP_DEFINES,
         "//conditions:default": [],
@@ -478,6 +518,111 @@ cc_library(
     ],
     deps = [":bootstrap_headers"],
 )
+
+# These aliases are used as genrule tools, so their selects match the execution
+# platform even when the Python interpreter targets a different architecture.
+[
+    alias(
+        name = "cpython_jit_llvm_" + name,
+        actual = select({
+            "@llvm//platforms/config:linux_x86_64": "@cpython_jit_llvm_linux_amd64//:" + target,
+            "@llvm//platforms/config:linux_aarch64": "@cpython_jit_llvm_linux_arm64//:" + target,
+        }),
+        tags = ["manual"],
+    )
+    for name, target in {
+        "clang": "bin/clang",
+        "multicall": "bin/llvm",
+        "objdump": "bin/llvm-objdump",
+        "readobj": "bin/llvm-readobj",
+        "resource_dir": "builtin_resource_dir",
+    }.items()
+]
+
+# Early 3.15 snapshots embed the shim in the stencils. The release
+# generator builds a separate entry object and derives its unwind data.
+JIT_HAS_UNWIND = bool(glob(
+    ["Tools/jit/_dwarf.py"],
+    allow_empty = True,
+))
+
+# Generate the stencils with the host Python and the target's headers.
+[
+    genrule(
+        name = "cpython_jit_stencils",
+        srcs = glob([
+            "Include/**",
+            "Python/**/*.h",
+            "Python/**/*.inc",
+            "Tools/jit/**",
+        ], allow_empty = True) + [
+            ":pyconfig_h",
+            "//bazel:jit_extra_headers.json",
+            "@cpython//python/private:cpython_jit.py",
+            "@llvm//runtimes/glibc:glibc_headers_include_search_directory",
+            "@kernel_headers//:kernel_headers_directory",
+        ],
+        tools = [
+            ":cpython_jit_llvm_clang",
+            ":cpython_jit_llvm_multicall",
+            ":cpython_jit_llvm_objdump",
+            ":cpython_jit_llvm_readobj",
+            ":cpython_jit_llvm_resource_dir",
+            "@python3_14//:python",
+        ],
+        outs = [
+            "cpython_jit/jit_stencils.h",
+            "cpython_jit/jit_stencils_target.h",
+        ] + ([
+            "cpython_jit/jit_shim.pic.o",
+            "cpython_jit/jit_unwind_info.h",
+            "cpython_jit/jit_unwind_info_target.h",
+        ] if JIT_HAS_UNWIND else []),
+        cmd = """        $(location @python3_14//:python) $(location @cpython//python/private:cpython_jit.py) \
+                --script $(location Tools/jit/build.py) \
+                --output $(@D)/cpython_jit \
+                --pyconfig $(location :pyconfig_h) \
+                --tools $$(dirname $(location :cpython_jit_llvm_clang)) \
+                --glibc $(location @llvm//runtimes/glibc:glibc_headers_include_search_directory) \
+                --kernel $(location @kernel_headers//:kernel_headers_directory) \
+                --resource $(location :cpython_jit_llvm_resource_dir) \
+                --extra-headers $(location //bazel:jit_extra_headers.json) \
+                --target """ + select({
+            ":linux_arm64": "aarch64-unknown-linux-gnu",
+            ":linux_x86_64": "x86_64-unknown-linux-gnu",
+            "//conditions:default": "unsupported-target",
+        }),
+        target_compatible_with = select({
+            ":linux_arm64": [],
+            ":linux_x86_64": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+    )
+    for _ in ([True] if PYTHON_VERSION == "3.15" else [])
+]
+
+[
+    sh_test(
+        name = "cpython_jit_test",
+        srcs = ["@cpython//python/private:cpython_jit_test.sh"],
+        args = [
+            "$(rootpath :python)",
+            "$(rootpath :runtime_pyconfig)",
+        ],
+        data = [
+            ":python",
+            ":runtime_pyconfig",
+        ],
+        target_compatible_with = select({
+            ":cpython_linux_arm64_jit_disabled": ["@platforms//:incompatible"],
+            ":cpython_linux_x86_64_jit_disabled": ["@platforms//:incompatible"],
+            ":linux_arm64": [],
+            ":linux_x86_64": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+    )
+    for _ in ([True] if PYTHON_VERSION == "3.15" else [])
+]
 
 CORE_BASE_SOURCES = glob([
     "Objects/*.c",
@@ -631,6 +776,7 @@ BOOTSTRAP_MODULES = declare_cpython_static_modules(
     name = "python_bootstrap_modules",
     version = PYTHON_VERSION,
     module_sources = CPYTHON_MODULE_SOURCES,
+    module_copts = EXTRA_MODULE_COPTS,
     categories = ["bootstrap"],
     copts = RUNTIME_MODULE_COPTS,
     deps = [":headers"],
@@ -640,6 +786,7 @@ STATIC_BOOTSTRAP_MODULES = declare_cpython_static_modules(
     name = "python_static_bootstrap_modules",
     version = PYTHON_VERSION,
     module_sources = CPYTHON_MODULE_SOURCES,
+    module_copts = EXTRA_MODULE_COPTS,
     categories = ["bootstrap"],
     copts = COMMON_COPTS,
     deps = [":bootstrap_headers"],
@@ -653,6 +800,7 @@ STATIC_MODULES = declare_cpython_static_modules(
     name = "python_static_modules",
     version = PYTHON_VERSION,
     module_sources = CPYTHON_MODULE_SOURCES,
+    module_copts = EXTRA_MODULE_COPTS,
     copts = RUNTIME_MODULE_COPTS,
     deps = [":headers"],
     exclude_modules = SHARED_MODULE_NAMES,
@@ -663,6 +811,7 @@ INSTALL_STATIC_MODULES = declare_cpython_static_modules(
     name = "python_install_static_modules",
     version = PYTHON_VERSION,
     module_sources = CPYTHON_MODULE_SOURCES,
+    module_copts = EXTRA_MODULE_COPTS,
     categories = [
         "bootstrap",
         "bundled",
@@ -696,8 +845,9 @@ cc_library(
 
 cc_library(
     name = "python_core_no_frozen",
-    srcs = CORE_SOURCES,
+    srcs = CORE_SOURCES + CPYTHON_JIT_SOURCES,
     copts = CORE_COPTS,
+    includes = ["cpython_jit"],
     deps = [
         ":headers",
         ":python_ceval",
@@ -719,8 +869,9 @@ cc_library(
 
 cc_library(
     name = "python_bootstrap_core_no_frozen",
-    srcs = BOOTSTRAP_CORE_SOURCES,
+    srcs = BOOTSTRAP_CORE_SOURCES + CPYTHON_JIT_SOURCES,
     copts = CORE_COPTS,
+    includes = ["cpython_jit"],
     deps = [
         ":bootstrap_headers",
         ":bootstrap_pyconfig_contract",

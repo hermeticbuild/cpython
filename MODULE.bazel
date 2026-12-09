@@ -22,6 +22,10 @@ bazel_dep(name = "windows_support", version = "0.2.0")
 bazel_dep(name = "xz", version = "5.4.5.bcr.8")
 bazel_dep(name = "zlib", version = "1.3.2")
 
+# The stencil generator needs the same target kernel headers as LLVM.
+kernel_headers = use_extension("@llvm//kernel/extension:kernel_headers.bzl", "kernel_headers")
+use_repo(kernel_headers, "kernel_headers")
+
 msvc_runtime = use_extension("@windows_support//windows:extensions.bzl", "msvc_runtime")
 use_repo(msvc_runtime, "msvc_runtime")
 
@@ -79,6 +83,7 @@ archive_override(
     patches = [
         "//python/patches/llvm:msvc-runtime-features.patch",
         "//python/patches/llvm:msvc-warning-level.patch",
+        "//python/patches/llvm:jit-headers.patch",
     ],
     strip_prefix = "hermetic-llvm-85d29dc776702879eb9cbcbe560428df7fd24e64",
     urls = ["https://github.com/hermeticbuild/hermetic-llvm/archive/85d29dc776702879eb9cbcbe560428df7fd24e64.tar.gz"],
