@@ -1,8 +1,16 @@
-"""Repository rule for an official CPython source release."""
+"""Fetch and validate a CPython release, Git commit or source archive."""
+
+load("@bazel_tools//tools/build_defs/repo:git_worker.bzl", "git_repo")
+
+SOURCE_ARCHIVE_VARS = {
+    "3.13": "CPYTHON_3_13_SOURCE_ARCHIVE",
+    "3.14": "CPYTHON_3_14_SOURCE_ARCHIVE",
+    "3.15": "CPYTHON_3_15_SOURCE_ARCHIVE",
+}
 
 _RUNTIME_TZDATA_SHA256 = "9173fde7d80d9018e02a662e168e5a2d04f87c41ea174b139fbef642eda62d10"
 _RUNTIME_TZDATA_STRIP_PREFIX = "tzdata-2026.2/src"
-_RUNTIME_TZDATA_URL = "https://files.pythonhosted.org/packages/source/t/tzdata/tzdata-2026.2.tar.gz"
+_RUNTIME_TZDATA_URL = "https://files.pythonhosted.org/packages/ba/19/1b9b0e29f30c6d35cb345486df41110984ea67ae69dddbc0e8a100999493/tzdata-2026.2.tar.gz"
 
 _RELEASE_LEVEL_DEFINES = {
     "alpha": "PY_RELEASE_LEVEL_ALPHA",
@@ -317,16 +325,20 @@ def _write_module_sources(repository_ctx):
     lines.extend(["}", ""])
     repository_ctx.file("bazel/module_sources.bzl", "\n".join(lines))
 
-def _validate_release(repository_ctx):
+def _validate_release(repository_ctx, read_patchlevel):
     patchlevel_h = repository_ctx.read("Include/patchlevel.h")
     expected_defines = {
         "PY_MAJOR_VERSION": str(repository_ctx.attr.major),
-        "PY_MICRO_VERSION": str(repository_ctx.attr.micro),
         "PY_MINOR_VERSION": str(repository_ctx.attr.minor),
-        "PY_RELEASE_LEVEL": _RELEASE_LEVEL_DEFINES[repository_ctx.attr.release_level],
-        "PY_RELEASE_SERIAL": str(repository_ctx.attr.serial),
-        "PY_VERSION": repr(repository_ctx.attr.release),
     }
+    # A snapshot can have a different patch level within the requested minor.
+    if not read_patchlevel:
+        expected_defines.update({
+            "PY_MICRO_VERSION": str(repository_ctx.attr.micro),
+            "PY_RELEASE_LEVEL": _RELEASE_LEVEL_DEFINES[repository_ctx.attr.release_level],
+            "PY_RELEASE_SERIAL": str(repository_ctx.attr.serial),
+            "PY_VERSION": repr(repository_ctx.attr.release),
+        })
     for name, expected in expected_defines.items():
         actual = _patchlevel_define(patchlevel_h, name)
         if actual != expected:
@@ -376,12 +388,59 @@ def _validate_release(repository_ctx):
     elif "#ifndef EXENAME" not in venv_launcher or "<pathcch.h>" not in venv_launcher:
         fail("dedicated venv launcher source does not define EXENAME and use pathcch.h")
 
+def is_git_commit(value):
+    """Return whether value is a full lowercase Git object ID."""
+    return len(value) in [40, 64] and not value.lstrip("0123456789abcdef")
+
+def _watch_local_branch(ctx, branch):
+    # Ask Git for the paths because linked worktrees share branch refs but
+    # have separate HEAD files. A branch can move between loose and packed refs.
+    git = ["git", "-C", ctx.attr.remote]
+    paths = ["packed-refs", "reftable/tables.list"]
+    if branch == "HEAD":
+        paths.append("HEAD")
+        symbolic = ctx.execute(git + ["symbolic-ref", "--quiet", "HEAD"])
+        if not symbolic.return_code:
+            paths.append(symbolic.stdout.strip())
+    else:
+        paths.append("refs/heads/" + branch)
+    args = [arg for path in paths for arg in ["--git-path", path]]
+    result = ctx.execute(git + ["rev-parse", "--path-format=absolute"] + args)
+    if result.return_code:
+        fail("Cannot read local Git checkout: " + result.stderr)
+    for path in result.stdout.strip().splitlines():
+        ctx.watch(path)
+
 def _cpython_source_repository_impl(repository_ctx):
-    repository_ctx.download_and_extract(
-        url = repository_ctx.attr.urls,
-        sha256 = repository_ctx.attr.sha256,
-        stripPrefix = repository_ctx.attr.strip_prefix,
-    )
+    archive_var = SOURCE_ARCHIVE_VARS.get(repository_ctx.attr.minor_version)
+    archive = repository_ctx.getenv(archive_var, "") if archive_var else ""
+    if archive:
+        if not archive.startswith("/"):
+            fail("Set {} to the absolute path of a CPython source tar.gz".format(archive_var))
+        archive_path = repository_ctx.path(archive)
+        repository_ctx.watch(archive_path)
+        repository_ctx.extract(archive_path)
+    elif repository_ctx.attr.remote:
+        commit = repository_ctx.attr.commit
+        branch = repository_ctx.attr.branch
+        if branch:
+            check = repository_ctx.execute(["git", "check-ref-format", "refs/heads/" + branch])
+            if branch.startswith("-") or check.return_code:
+                fail("Invalid Git branch: " + branch)
+            if repository_ctx.attr.remote.startswith("/"):
+                _watch_local_branch(repository_ctx, branch)
+        elif not is_git_commit(commit):
+            fail("Missing or invalid Git pin for Python {}. Run bazel run @cpython_pins//:update".format(repository_ctx.attr.minor_version))
+        checkout = git_repo(repository_ctx, str(repository_ctx.path(".")))
+        if commit and checkout.commit != commit:
+            fail("Git checked out {} instead of {}".format(checkout.commit, commit))
+        repository_ctx.delete(".git")
+    else:
+        repository_ctx.download_and_extract(
+            url = repository_ctx.attr.urls,
+            sha256 = repository_ctx.attr.sha256,
+            stripPrefix = repository_ctx.attr.strip_prefix,
+        )
     repository_ctx.download_and_extract(
         url = _RUNTIME_TZDATA_URL,
         output = "Lib",
@@ -391,13 +450,93 @@ def _cpython_source_repository_impl(repository_ctx):
 
     # The bundled tzdata package is runtime data, not an installed distribution.
     repository_ctx.delete("Lib/tzdata.egg-info")
-    for patch in repository_ctx.attr.patches:
-        repository_ctx.patch(patch, strip = 1)
-    _validate_release(repository_ctx)
+    custom_source = bool(archive) or repository_ctx.attr.pinned_source
+    if not custom_source:
+        # These patches target the exact bundled release.
+        for patch in repository_ctx.attr.patches:
+            repository_ctx.patch(patch, strip = 1)
+    read_patchlevel = custom_source or repository_ctx.attr.minor_version == "3.15"
+    _validate_release(repository_ctx, read_patchlevel)
     _write_module_sources(repository_ctx)
-    repository_ctx.symlink(repository_ctx.attr.build_file, "BUILD.bazel")
+    repository_ctx.template("BUILD.bazel", repository_ctx.attr.build_file, executable = False)
     repository_ctx.file("Modules/Setup.local", "")
     repository_ctx.file("pybuilddir.txt", ".")
+    extra_frozen = {}
+    if repository_ctx.attr.minor_version == "3.15":
+        raw_frozen = (
+            repository_ctx.attr.extra_frozen_modules_json if repository_ctx.attr.pinned_source else
+            repository_ctx.os.environ.get("CPYTHON_3_15_EXTRA_FROZEN_MODULES", "{}")
+        )
+        extra_frozen = json.decode(raw_frozen)
+        if type(extra_frozen) != "dict":
+            fail("CPYTHON_3_15_EXTRA_FROZEN_MODULES must be a JSON object")
+
+        # The 3.15 release freezes linecache. Earlier snapshots did not.
+        if '#include "frozen_modules/linecache.h"' in repository_ctx.read("Python/frozen.c"):
+            extra_frozen.setdefault("Python/frozen_modules/linecache.h", ["linecache", "Lib/linecache.py"])
+        for output, recipe in extra_frozen.items():
+            if (type(output) != "string" or not output.startswith("Python/frozen_modules/") or
+                not output.endswith(".h") or ".." in output or type(recipe) != "list" or
+                len(recipe) != 2 or type(recipe[0]) != "string" or type(recipe[1]) != "string"):
+                fail("invalid extra frozen module recipe: {}".format(repr(output)))
+    repository_ctx.file("bazel/extra_frozen_modules.bzl", "EXTRA_FROZEN_MODULES = {}\n".format(repr(extra_frozen)))
+    extra_headers = []
+    extra_copts = {}
+    if repository_ctx.attr.minor_version == "3.15":
+        extra_headers = (
+            repository_ctx.attr.jit_extra_headers if repository_ctx.attr.pinned_source else
+            json.decode(repository_ctx.os.environ.get("CPYTHON_3_15_JIT_EXTRA_HEADERS", "[]"))
+        )
+        raw_copts = (
+            repository_ctx.attr.module_copts_json if repository_ctx.attr.pinned_source else
+            repository_ctx.os.environ.get("CPYTHON_3_15_MODULE_COPTS", "{}")
+        )
+        extra_copts = json.decode(raw_copts)
+        if type(extra_headers) != "list" or any([type(header) != "string" for header in extra_headers]):
+            fail("CPYTHON_3_15_JIT_EXTRA_HEADERS must be a JSON array of strings")
+        if type(extra_copts) != "dict":
+            fail("CPYTHON_3_15_MODULE_COPTS must be a JSON object")
+        for module, flags in extra_copts.items():
+            if type(module) != "string" or type(flags) != "list" or any([type(flag) != "string" for flag in flags]):
+                fail("invalid additional module compiler options for {}".format(repr(module)))
+
+        # The test module has its own interpreter loop. Give it a private
+        # entry point when it shares a binary with Python/ceval.c.
+        if repository_ctx.path("Modules/_testinternalcapi/interpreter.c").exists:
+            flags = extra_copts.setdefault("_testinternalcapi", [])
+            if not any([flag.startswith("-D_Py_jit_entry=") for flag in flags]):
+                flags.append("-D_Py_jit_entry=_Py_testinternalcapi_jit_entry")
+    repository_ctx.file("bazel/jit_extra_headers.json", json.encode(extra_headers))
+    repository_ctx.file("bazel/extra_module_copts.bzl", "EXTRA_MODULE_COPTS = {}\n".format(repr(extra_copts)))
+    release = repository_ctx.attr.release
+    release_level = repository_ctx.attr.release_level
+    micro = repository_ctx.attr.micro
+    serial = repository_ctx.attr.serial
+    hexversion = repository_ctx.attr.hexversion
+    resource_field3 = repository_ctx.attr.resource_field3
+    if read_patchlevel:
+        patchlevel = repository_ctx.read("Include/patchlevel.h")
+        micro = int(_patchlevel_define(patchlevel, "PY_MICRO_VERSION"))
+        serial = int(_patchlevel_define(patchlevel, "PY_RELEASE_SERIAL"))
+        raw_release = _patchlevel_define(patchlevel, "PY_VERSION")
+        if not (raw_release.startswith('"') and raw_release.endswith('"')):
+            fail("Include/patchlevel.h has an invalid PY_VERSION")
+        release = raw_release[1:-1]
+        level_define = _patchlevel_define(patchlevel, "PY_RELEASE_LEVEL")
+        levels = {value: name for name, value in _RELEASE_LEVEL_DEFINES.items()}
+        if level_define not in levels:
+            fail("Unsupported CPython release level {}".format(level_define))
+        release_level = levels[level_define]
+        level_code = {"alpha": 0xA, "beta": 0xB, "candidate": 0xC, "final": 0xF}[release_level]
+        hexversion = (
+            repository_ctx.attr.major * 0x1000000 +
+            repository_ctx.attr.minor * 0x10000 +
+            micro * 0x100 +
+            level_code * 0x10 +
+            serial
+        )
+        resource_field3 = micro * 1000 + level_code * 10 + serial
+
     repository_ctx.file(
         "bazel/release.bzl",
         (
@@ -429,16 +568,16 @@ def _cpython_source_repository_impl(repository_ctx):
         ).format(
             build_details_schema = repr(repository_ctx.attr.build_details_schema or None),
             cache_tag = repr(repository_ctx.attr.cache_tag),
-            hexversion = repository_ctx.attr.hexversion,
+            hexversion = hexversion,
             major = repository_ctx.attr.major,
-            micro = repository_ctx.attr.micro,
+            micro = micro,
             minor = repository_ctx.attr.minor,
             minor_version = repr(repository_ctx.attr.minor_version),
             needs_deepfreeze = repr(repository_ctx.attr.needs_deepfreeze),
-            release = repr(repository_ctx.attr.release),
-            release_level = repr(repository_ctx.attr.release_level),
-            resource_field3 = repository_ctx.attr.resource_field3,
-            serial = repository_ctx.attr.serial,
+            release = repr(release),
+            release_level = repr(release_level),
+            resource_field3 = resource_field3,
+            serial = serial,
             soabi = repr(repository_ctx.attr.soabi),
             supports_isolated_interpreters = repr(repository_ctx.attr.supports_isolated_interpreters),
             venv_launcher_kind = repr(repository_ctx.attr.venv_launcher_kind),
@@ -450,12 +589,35 @@ def _cpython_source_repository_impl(repository_ctx):
     )
     repository_ctx.file(
         "bazel/BUILD.bazel",
-        "exports_files([\"module_sources.bzl\", \"release.bzl\"])\n",
+        "exports_files([\"module_sources.bzl\", \"release.bzl\", \"extra_frozen_modules.bzl\", \"extra_module_copts.bzl\", \"jit_extra_headers.json\"])\n",
+    )
+
+    # Local archives, moving branches and 3.15 build settings can vary between machines.
+    return repository_ctx.repo_metadata(
+        reproducible = not archive and not repository_ctx.attr.branch and (repository_ctx.attr.minor_version != "3.15" or repository_ctx.attr.pinned_source),
     )
 
 cpython_source_repository = repository_rule(
     implementation = _cpython_source_repository_impl,
+    environ = [
+        "CPYTHON_3_15_EXTRA_FROZEN_MODULES",
+        "CPYTHON_3_15_JIT_EXTRA_HEADERS",
+        "CPYTHON_3_15_MODULE_COPTS",
+    ],
     attrs = {
+        "extra_frozen_modules_json": attr.string(default = "{}"),
+        "jit_extra_headers": attr.string_list(),
+        "module_copts_json": attr.string(default = "{}"),
+        "pinned_source": attr.bool(),
+        "remote": attr.string(),
+        "commit": attr.string(),
+        # Bazel's git_repo helper also reads these git_repository defaults.
+        "branch": attr.string(),
+        "tag": attr.string(),
+        "shallow_since": attr.string(),
+        "init_submodules": attr.bool(),
+        "recursive_init_submodules": attr.bool(),
+        "verbose": attr.bool(),
         "build_details_schema": attr.string(),
         "build_file": attr.label(
             allow_single_file = True,

@@ -9,7 +9,6 @@ def cpython_install_only(version, install_tree = ":install_tree"):
     mtree_spec(
         name = "_install_only_mtree",
         srcs = [install_tree],
-        include_runfiles = False,
         visibility = ["//visibility:private"],
     )
 
@@ -51,8 +50,8 @@ def cpython_install_only(version, install_tree = ":install_tree"):
         data = [
             ":install_only",
             ":install_tree",
-            "@bazel_tools//tools/bash/runfiles",
             "@cpython//python/private:install_only_test.py",
         ],
+        use_bash_launcher = True,
         visibility = ["//visibility:private"],
     )

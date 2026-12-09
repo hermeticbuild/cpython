@@ -53,10 +53,159 @@ alias(
 )
 ```
 
-The supported CPython minor versions are 3.11, 3.12, 3.13, and 3.14. Each
+The supported CPython versions are 3.11 through 3.14 and experimental 3.15. Each
 `python.version` call selects one CPython minor version. A consumer must also
 list the corresponding generated repository in `use_repo` before referring to
 it from a label.
+
+## Custom CPython 3.13, 3.14 and 3.15 sources
+
+### Pin Git branches
+
+Select a remote and a lockfile in the root `MODULE.bazel`. Use the same
+remote for all versions that specify a branch. Versions without a branch
+still use the bundled release or a custom archive.
+
+```starlark
+python = use_extension("@cpython//python:extensions.bzl", "python")
+python.git(
+    remote = "https://github.com/python/cpython.git",
+    lockfile = "//:cpython.lock.json",
+)
+python.version(version = "3.13", branch = "3.13")
+python.version(version = "3.14", branch = "3.14")
+use_repo(python, "cpython_pins", "python3_13", "python3_14")
+```
+
+Export `cpython.lock.json` in the root `BUILD.bazel` with
+`exports_files(["cpython.lock.json"])`. Run `bazel run @cpython_pins//:update`
+to create or refresh the file. Review and commit the resulting map of branch
+names to full Git commit IDs. The updater uses Git and Python 3 on the host.
+It leaves the file unchanged if any branch is missing.
+
+Normal builds fetch only the locked commits. They need Git and read access
+to the remote on a cache miss. A missing pin fails the build. A branch can
+move without changing the build until you run the updater. For a given
+version, select either a Git branch or a `python.source` archive.
+
+### Try a local checkout or a pushed branch
+
+For versions configured with Git, use these flags for one build. Each command
+leaves the module and lockfile alone. Omit the flags to use the pin again.
+
+```sh
+# Build the commit at HEAD in a local checkout.
+bazel run --repo_env="CPYTHON_3_13_GIT_REPO=$HOME/src/cpython" @python3_13//:python -- -VV
+
+# Build a branch from the configured remote.
+bazel run --repo_env=CPYTHON_3_13_GIT_REF=my-branch @python3_13//:python -- -VV
+
+# Build a different local branch without switching your checkout.
+bazel run --repo_env="CPYTHON_3_13_GIT_REPO=$HOME/src/cpython" \
+    --repo_env=CPYTHON_3_13_GIT_REF=my-branch @python3_13//:python -- -VV
+```
+
+Use an absolute path for `GIT_REPO`. Bazel watches the local branch and
+ignores uncommitted edits. `GIT_REF` accepts a branch name or full commit ID.
+Bazel can reuse a cached remote branch. To refresh it, run
+`bazel fetch --force --repo=@python3_13 --repo_env=CPYTHON_3_13_GIT_REF=my-branch`
+before rebuilding. For other versions, change both occurrences of `3_13`
+to `3_14` or `3_15`. The 3.15 build still uses the selected 3.14 host.
+An explicit `SOURCE_ARCHIVE` takes precedence over Git.
+
+### Use an archive
+
+Version 3.15 is experimental and defaults to 3.15.0a5. To override a Git
+pin or a release locally, put the source files at the root of a
+tar archive. For example, with the 3.13 repository enabled, run these
+commands from the consuming workspace.
+
+```sh
+archive=$(mktemp -d)/source.tar.gz
+git -C /path/to/cpython archive --format=tar.gz -o "$archive" 3.13
+bazel run --repo_env="CPYTHON_3_13_SOURCE_ARCHIVE=$archive" @python3_13//:python -- -V
+```
+
+For 3.14 or 3.15, replace `3_13` in both the variable and the label with
+`3_14` or `3_15`. The build checks the major and minor versions and reads
+the full release from `Include/patchlevel.h`. Custom archives and Git commits skip patches
+that apply only to the bundled releases.
+
+A consuming root module can instead select a checksum-pinned source archive:
+
+```starlark
+python = use_extension("@cpython//python:extensions.bzl", "python")
+python.version(version = "3.15")
+python.source(
+    version = "3.15",
+    urls = ["https://example.com/python-source.tar.gz"],
+    sha256 = "<64 lowercase hexadecimal characters>",
+    strip_prefix = "python-source",
+)
+use_repo(python, "python3_15")
+```
+
+Only the root module may select a source archive. It must also request the
+matching Python version. A local archive overrides the URL for that version.
+For 3.15 only, the `source` tag can set `extra_frozen_modules_json`,
+`jit_extra_headers` and `module_copts_json` using the formats below.
+These settings take precedence over the corresponding `--repo_env` options
+and apply to local archives too.
+
+For 3.15 release sources, the build detects the frozen `linecache` module
+and the separate JIT entry object and unwind headers. The build also gives
+the interpreter loop in `_testinternalcapi` its own JIT entry symbol.
+No extra source settings are needed for these changes. GNU backtraces across
+JIT frames require a toolchain that links the libgcc frame registration
+functions. The default Linux toolchain uses static LLVM libunwind, so it
+supports the GDB JIT interface but lacks GNU backtraces across JIT frames.
+
+Custom source trees can request additional frozen modules using
+`--repo_env=CPYTHON_3_15_EXTRA_FROZEN_MODULES=<json>`, where the JSON object maps
+an output path under `Python/frozen_modules/` to a two-element array of the
+module name and source path. For example,
+`{"Python/frozen_modules/example.h":["example","Lib/example.py"]}`.
+The default is an empty object. Pass the JSON as a single shell argument.
+
+On Linux x86-64 and AArch64 the 3.15 build enables the experimental JIT. Set
+`--@python3_15//:cpython_jit=false` to disable it. Custom source trees may set
+`CPYTHON_3_15_JIT_EXTRA_HEADERS` to a JSON array of header names to include in
+generated stencils, and `CPYTHON_3_15_MODULE_COPTS` to a JSON object mapping
+module names to additional compiler-flag arrays. Pass both as Bazel
+`--repo_env` values; the defaults are empty.
+
+The JIT generator runs on Linux x86-64 or AArch64 with a host CPython 3.14.
+Selecting 3.15 makes the 3.14 repository available automatically. The generator
+uses the host tools and Clang headers from the same hermetic LLVM release as
+the interpreter. It reads the LLVM major version from the Clang resource
+directory. With LLVM 23.1.2, CPython warns that it officially supports LLVM 21.
+
+### Using the fork as a dependency
+
+Bzlmod applies overrides only from the root module. Copy the `python/patches`
+directory and the `single_version_override` declarations from this revision
+into your root workspace. The [integration fixture](tests/integration/MODULE.bazel)
+shows the required overrides.
+
+Add `bazel_dep(name = "llvm", version = "0.8.27")` to your root `MODULE.bazel`
+and select the toolchain with `--extra_toolchains=@llvm//toolchain:all`.
+See this repository's `.bazelrc` for the other build settings.
+
+On POSIX platforms the runtime includes a shared libpython next to the Python
+executable. On Linux, build a profile-guided interpreter with the following
+commands. Replace `train.py` with your workload.
+
+```sh
+profiles=$(mktemp -d)
+LLVM_PROFILE_FILE="$profiles/%m-%p.profraw" bazel run -c opt \
+    --@llvm//config:profile @python3_15//:python -- "$PWD/train.py"
+bazel run @llvm//tools:llvm-profdata -- merge -o "$profiles/train.profdata" "$profiles"/*.profraw
+bazel build -c opt --fdo_optimize="$profiles/train.profdata" @python3_15//:python
+```
+
+The `%m` in the filename keeps the interpreter and shared library profiles
+separate. Use the LLVM profile setting for training because `rules_cc` rejects
+`--fdo_instrument` when Autoconf asks for linker flags.
 
 The LLVM toolchains build each selected CPython release for Linux, macOS, and
 Windows on arm64 and x86_64. Windows targets use the MSVC ABI, the hermetic MSVC
@@ -65,9 +214,16 @@ runtime, and the hermetic Windows SDK supplied by `windows_support`.
 ## Integration fixture
 
 [`tests/integration`](tests/integration) is a nested Bzlmod consumer. It selects
-all four supported minor versions and defines smoke tests for the reported
-Python version, standard-library and encoding imports, compiled-module imports,
-and starting a child interpreter with `subprocess`.
+Python 3.11 through 3.15 and defines smoke tests for the reported Python version,
+standard-library and encoding imports, compiled-module imports, starting a
+child interpreter with `subprocess`, and Zstandard on Python 3.14 and 3.15.
+
+The fixture has its own root module, so it repeats the fork's dependency
+overrides; keep those declarations in sync when updating the fork's root
+`MODULE.bazel`. The fixture reuses the canonical patch files through its
+`patches` directory symlink to `../../python/patches`. Its checkout must
+preserve symlinks; on Windows this requires Git symlink support and the
+necessary operating-system permissions when the repository is checked out.
 
 ## Configure check audit
 

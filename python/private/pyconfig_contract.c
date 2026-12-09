@@ -34,7 +34,8 @@
 #error "the required C99 math functions must be available"
 #endif
 
-#if !defined(HAVE_DIRFD) || !defined(HAVE_FSEEKO) || !defined(HAVE_FTELLO) ||  \
+#if HAVE_DLOPEN != 1 || HAVE_FSEEKO != 1 || HAVE_GETADDRINFO != 1 ||           \
+    !defined(HAVE_DIRFD) || !defined(HAVE_FTELLO) ||                           \
     !defined(HAVE_GETC_UNLOCKED) || !defined(HAVE_IF_NAMEINDEX) ||             \
     !defined(HAVE_INTTYPES_H) || !defined(HAVE_LOGIN_TTY) ||                   \
     !defined(HAVE_LONG_DOUBLE) || !defined(HAVE_MAKEDEV) ||                    \

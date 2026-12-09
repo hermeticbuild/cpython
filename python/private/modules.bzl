@@ -101,6 +101,7 @@ _STDLIB_COMMON = [
             "3.12": ["MODULE__CTYPES_MALLOC_CLOSURE"],
             "3.13": ["MODULE__CTYPES_MALLOC_CLOSURE"],
             "3.14": ["MODULE__CTYPES_MALLOC_CLOSURE"],
+            "3.15": ["MODULE__CTYPES_MALLOC_CLOSURE"],
         },
     ),
     _module("_heapq", "stdlib"),
@@ -172,7 +173,7 @@ _STDLIB_3_14 = [
     _module("_interpreters", "stdlib"),
     _module("_interpchannels", "stdlib"),
     _module("_interpqueues", "stdlib"),
-    _module("_remote_debugging", "stdlib"),
+    _module("_zstd", "stdlib", deps = ["@cpython_zstd//:zstd"]),
 ]
 
 _BUNDLED_BASE = [
@@ -356,19 +357,29 @@ def _test_3_13_14():
 
 def _bootstrap_modules(version):
     modules = _BOOTSTRAP_PREFIX
-    if version in ["3.13", "3.14"]:
+    if version in ["3.13", "3.14", "3.15"]:
         modules = modules + [_module("_suggestions", "bootstrap")]
-    if version == "3.14":
+    if version in ["3.14", "3.15"]:
         modules = modules + [_module("_datetime", "bootstrap")]
     modules = modules + _BOOTSTRAP_IMPORT
-    if version in ["3.13", "3.14"]:
+    if version in ["3.13", "3.14", "3.15"]:
         modules = modules + [_module("_sysconfig", "bootstrap")]
-    if version == "3.14":
+    if version in ["3.14", "3.15"]:
         modules = modules + [
             _module("_types", "bootstrap"),
             _module("_opcode", "bootstrap"),
         ]
     return modules + _BOOTSTRAP_SUFFIX
+
+def _remote_debugging_module(version):
+    if version == "3.15":
+        return _module(
+            "_remote_debugging",
+            "stdlib",
+            copts = ["-DHAVE_ZSTD"],
+            deps = ["@cpython_zstd//:zstd"],
+        )
+    return _module("_remote_debugging", "stdlib")
 
 def _version_modules(version):
     if version == "3.11":
@@ -409,11 +420,13 @@ def _version_modules(version):
             _WINDOWS_COMMON +
             _test_3_13_14()
         )
-    if version == "3.14":
+    if version in ["3.14", "3.15"]:
         return (
             _bootstrap_modules(version) +
             _STDLIB_COMMON +
             _STDLIB_3_14 +
+            [_remote_debugging_module(version)] +
+            ([_module("_math_integer", "stdlib")] if version == "3.15" else []) +
             _BUNDLED_BASE +
             _BUNDLED_3_14 +
             _POSIX_COMMON +
@@ -590,6 +603,7 @@ def declare_cpython_static_modules(
         copts = [],
         categories = None,
         exclude_modules = [],
+        module_copts = {},
         module_libraries = {},
         visibility = None,
         tags = []):
@@ -603,6 +617,7 @@ def declare_cpython_static_modules(
         copts: C options required by every module. Do not define Py_BUILD_CORE.
         categories: Optional subset of bootstrap, bundled, posix, stdlib, and test.
         exclude_modules: Module names intentionally omitted by the caller.
+        module_copts: Additional compiler flags keyed by module name.
         module_libraries: Existing module-name-to-label mappings to reuse. Entries for modules outside categories are ignored.
         visibility: Visibility for the aggregate and individual module libraries.
         tags: Tags for every generated target.
@@ -705,7 +720,7 @@ def declare_cpython_static_modules(
                 "//conditions:default": [],
             }),
             alwayslink = True,
-            copts = module.copts + copts,
+            copts = module.copts + copts + module_copts.get(module.name, []),
             deps = module_deps,
             includes = module.includes,
             linkopts = module.linkopts,

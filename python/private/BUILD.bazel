@@ -1,5 +1,6 @@
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load(":windows_crt.bzl", "standalone_tool")
 
 exports_files([
     "build_metadata.bzl",
@@ -16,11 +17,15 @@ exports_files([
     "pyconfig_contract.c",
     "repositories.bzl",
     "shared_extensions.bzl",
+    "cpython_jit.py",
+    "cpython_jit_test.sh",
     "test_programs.bzl",
     "upstream_test.sh",
     "upstream_tests.bzl",
+    "update_pins.py",
     "versions.bzl",
     "windows_bootstrap_support.c",
+    "windows_crt.bzl",
     "windows_resource.bzl",
 ])
 
@@ -37,15 +42,14 @@ cc_binary(
 )
 
 cc_binary(
+    name = "extract_c_license",
+    srcs = ["extract_c_license.c"],
+    visibility = ["//visibility:public"],
+)
+
+standalone_tool(
     name = "install_only_mtree",
     srcs = ["install_only_mtree.c"],
-    features = select({
-        "@platforms//os:windows": [
-            "-dynamic_link_msvcrt",
-            "static_link_msvcrt",
-        ],
-        "//conditions:default": [],
-    }),
     local_defines = select({
         "@platforms//os:windows": ["_CRT_SECURE_NO_WARNINGS"],
         "//conditions:default": [],

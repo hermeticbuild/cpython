@@ -4,14 +4,57 @@ module(
 )
 
 bazel_dep(name = "cpython", version = "0.0.0")
-bazel_dep(name = "rules_shell", version = "0.6.1")
+bazel_dep(name = "llvm", version = "0.8.27")
+bazel_dep(name = "rules_shell", version = "0.8.0")
 
 local_path_override(
     module_name = "cpython",
     path = "../..",
 )
 
+# Overrides apply only in the root module. Reuse the fork's canonical patch
+# files through tests/integration/patches and keep these declarations aligned
+# with the fork's MODULE.bazel.
+single_version_override(
+    module_name = "bzip2",
+    patch_strip = 1,
+    patches = ["//patches/bzip2:export-license.patch"],
+    version = "1.0.8.bcr.4",
+)
+
+single_version_override(
+    module_name = "openssl",
+    patch_strip = 1,
+    patches = [
+        "//patches/openssl:export-license.patch",
+        "//patches/openssl:windows-defines.patch",
+    ],
+    version = "3.5.5.bcr.4",
+)
+
+single_version_override(
+    module_name = "xz",
+    patch_strip = 1,
+    patches = ["//patches/xz:export-license.patch"],
+    version = "5.4.5.bcr.8",
+)
+
+single_version_override(
+    module_name = "rules_cc_autoconf",
+    patch_strip = 1,
+    patches = [
+        "//patches/rules_cc_autoconf:expose-autoconf-header-manifest.patch",
+        "//patches/rules_cc_autoconf:include-iterator.patch",
+        "//patches/rules_cc_autoconf:windows-clang-cl-command-line.patch",
+        "//patches/rules_cc_autoconf:windows-clang-cl-exceptions.patch",
+        "//patches/rules_cc_autoconf:windows-msvc-driver-link-flags.patch",
+        "//patches/rules_cc_autoconf:windows-native-command-paths.patch",
+    ],
+    version = "0.12.1",
+)
+
 python = use_extension("@cpython//python:extensions.bzl", "python")
+python.version(version = "3.15")
 python.version(version = "3.14")
 python.version(version = "3.13")
 python.version(version = "3.12")
@@ -22,4 +65,5 @@ use_repo(
     "python3_12",
     "python3_13",
     "python3_14",
+    "python3_15",
 )

@@ -1,7 +1,10 @@
 load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@bazel_lib//lib:run_binary.bzl", "run_binary")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("@cpython//python/private:build_metadata.bzl", "cpython_build_metadata")
+load("//bazel:extra_frozen_modules.bzl", "EXTRA_FROZEN_MODULES")
+load("//bazel:extra_module_copts.bzl", "EXTRA_MODULE_COPTS")
 load("@cpython//python/private:bundled_libraries.bzl", "bundled_libraries")
 load("@cpython//python/private:deepfreeze.bzl", "deepfreeze_sources")
 load("@cpython//python/private:install_only.bzl", "cpython_install_only")
@@ -12,6 +15,7 @@ load("@cpython//python/private:pyconfig.bzl", "pyconfig")
 load("@cpython//python/private:shared_extensions.bzl", "shared_extensions")
 load("@cpython//python/private:test_programs.bzl", "native_test_programs")
 load("@cpython//python/private:upstream_tests.bzl", "upstream_regrtests")
+load("@cpython//python/private:windows_crt.bzl", "windows_launchers")
 load("@cpython//python/private:windows_resource.bzl", "windows_resource")
 load("@cpython//python/private/sysconfig:sysconfig.bzl", "cpython_sysconfig", "merge_sysconfig_build_vars")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -19,6 +23,7 @@ load("@rules_cc//cc:cc_import.bzl", "cc_import")
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_cc//cc:cc_shared_library.bzl", "cc_shared_library")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//bazel:module_sources.bzl", "CPYTHON_MODULE_SOURCES")
 load("//bazel:release.bzl", "CPYTHON_RELEASE", "PYTHON_NEEDS_DEEPFREEZE", "PYTHON_RESOURCE_FIELD3", "PYTHON_SOABI", "PYTHON_VERSION")
 
@@ -28,6 +33,41 @@ package(
 )
 
 declare_cpython_target_config_settings()
+
+# Enable the CPython JIT by default on supported Linux targets.
+# --@python3_15//:cpython_jit=false selects the baseline interpreter.
+bool_flag(
+    name = "cpython_jit",
+    build_setting_default = True,
+)
+
+config_setting(
+    name = "cpython_linux_arm64_jit_disabled",
+    constraint_values = ["@platforms//cpu:aarch64", "@platforms//os:linux"],
+    flag_values = {":cpython_jit": "false"},
+)
+
+config_setting(
+    name = "cpython_linux_x86_64_jit_disabled",
+    constraint_values = ["@platforms//cpu:x86_64", "@platforms//os:linux"],
+    flag_values = {":cpython_jit": "false"},
+)
+
+CPYTHON_JIT_DEFINES = select({
+    ":cpython_linux_arm64_jit_disabled": [],
+    ":cpython_linux_x86_64_jit_disabled": [],
+    ":linux_arm64": ["_Py_TIER2=1", "_Py_JIT=1"],
+    ":linux_x86_64": ["_Py_TIER2=1", "_Py_JIT=1"],
+    "//conditions:default": [],
+}) if PYTHON_VERSION == "3.15" else []
+
+CPYTHON_JIT_SOURCES = select({
+    ":cpython_linux_arm64_jit_disabled": [],
+    ":cpython_linux_x86_64_jit_disabled": [],
+    ":linux_arm64": [":cpython_jit_stencils"],
+    ":linux_x86_64": [":cpython_jit_stencils"],
+    "//conditions:default": [],
+}) if PYTHON_VERSION == "3.15" else []
 
 C_STANDARD_COPTS = select({
     ":windows_arm64": ["/std:c11"],
@@ -237,9 +277,12 @@ SYSCONFIG_COMMON_BUILD_VARS = {
 
 cpython_sysconfig(
     name = "generated_sysconfig",
+    extra_nodist_defines = CPYTHON_JIT_DEFINES,
     build_details_schema = CPYTHON_RELEASE.build_details_schema or "",
     build_vars = select({
         ":darwin_arm64": merge_sysconfig_build_vars(SYSCONFIG_COMMON_BUILD_VARS, {
+            "LDLIBRARY": "libpython{}.dylib".format(PYTHON_VERSION),
+            "INSTSONAME": "libpython{}.dylib".format(PYTHON_VERSION),
             "BLDSHARED": "clang -shared",
             "EXT_SUFFIX": ".{}-darwin.so".format(PYTHON_SOABI),
             "LIBM": "-lm",
@@ -253,6 +296,8 @@ cpython_sysconfig(
             "SOABI": "{}-darwin".format(PYTHON_SOABI),
         }),
         ":darwin_x86_64": merge_sysconfig_build_vars(SYSCONFIG_COMMON_BUILD_VARS, {
+            "LDLIBRARY": "libpython{}.dylib".format(PYTHON_VERSION),
+            "INSTSONAME": "libpython{}.dylib".format(PYTHON_VERSION),
             "BLDSHARED": "clang -shared",
             "EXT_SUFFIX": ".{}-darwin.so".format(PYTHON_SOABI),
             "LIBM": "-lm",
@@ -266,6 +311,8 @@ cpython_sysconfig(
             "SOABI": "{}-darwin".format(PYTHON_SOABI),
         }),
         ":linux_arm64": merge_sysconfig_build_vars(SYSCONFIG_COMMON_BUILD_VARS, {
+            "LDLIBRARY": "libpython{}.so".format(PYTHON_VERSION),
+            "INSTSONAME": "libpython{}.so".format(PYTHON_VERSION),
             "BLDSHARED": "clang -shared",
             "EXT_SUFFIX": ".{}-aarch64-linux-gnu.so".format(PYTHON_SOABI),
             "LIBM": "-lm",
@@ -278,6 +325,8 @@ cpython_sysconfig(
             "SOABI": "{}-aarch64-linux-gnu".format(PYTHON_SOABI),
         }),
         ":linux_x86_64": merge_sysconfig_build_vars(SYSCONFIG_COMMON_BUILD_VARS, {
+            "LDLIBRARY": "libpython{}.so".format(PYTHON_VERSION),
+            "INSTSONAME": "libpython{}.so".format(PYTHON_VERSION),
             "BLDSHARED": "clang -shared",
             "EXT_SUFFIX": ".{}-x86_64-linux-gnu.so".format(PYTHON_SOABI),
             "LIBM": "-lm",
@@ -384,12 +433,13 @@ cc_library(
         "PC/**/*.h",
         "Python/**/*.h",
     ]) + [":pyconfig_h"],
+    defines = CPYTHON_JIT_DEFINES,
     includes = [
         ".",
         "Include",
         "Include/internal",
         "Modules",
-    ] + (["Include/internal/mimalloc"] if PYTHON_VERSION in ["3.13", "3.14"] else []) + select({
+    ] + (["Include/internal/mimalloc"] if PYTHON_VERSION in ["3.13", "3.14", "3.15"] else []) + select({
         ":windows_arm64": ["PC"],
         ":windows_x86_64": ["PC"],
         "//conditions:default": [],
@@ -401,6 +451,7 @@ cc_library(
             "Modules/_ssl/*.c",
             "Objects/*.inc",
             "Objects/mimalloc/**/*.c",
+            "Python/**/*.inc",
         ],
         allow_empty = True,
     ),
@@ -421,12 +472,12 @@ cc_library(
         "Include",
         "Include/internal",
         "Modules",
-    ] + (["Include/internal/mimalloc"] if PYTHON_VERSION in ["3.13", "3.14"] else []) + select({
+    ] + (["Include/internal/mimalloc"] if PYTHON_VERSION in ["3.13", "3.14", "3.15"] else []) + select({
         ":windows_arm64": ["PC"],
         ":windows_x86_64": ["PC"],
         "//conditions:default": [],
     }),
-    defines = select({
+    defines = CPYTHON_JIT_DEFINES + select({
         ":windows_arm64": WINDOWS_BOOTSTRAP_DEFINES,
         ":windows_x86_64": WINDOWS_BOOTSTRAP_DEFINES,
         "//conditions:default": [],
@@ -438,6 +489,7 @@ cc_library(
             "Modules/_ssl/*.c",
             "Objects/*.inc",
             "Objects/mimalloc/**/*.c",
+            "Python/**/*.inc",
         ],
         allow_empty = True,
     ),
@@ -467,6 +519,111 @@ cc_library(
     ],
     deps = [":bootstrap_headers"],
 )
+
+# These aliases are used as genrule tools, so their selects match the execution
+# platform even when the Python interpreter targets a different architecture.
+[
+    alias(
+        name = "cpython_jit_llvm_" + name,
+        actual = select({
+            "@llvm//platforms/config:linux_x86_64": "@llvm-toolchain-minimal-linux-amd64//:" + target,
+            "@llvm//platforms/config:linux_aarch64": "@llvm-toolchain-minimal-linux-arm64//:" + target,
+        }),
+        tags = ["manual"],
+    )
+    for name, target in {
+        "clang": "bin/clang",
+        "multicall": "bin/llvm",
+        "objdump": "bin/llvm-objdump",
+        "readobj": "bin/llvm-readobj",
+        "resource_dir": "builtin_resource_dir",
+    }.items()
+]
+
+# Early 3.15 snapshots embed the shim in the stencils. The release
+# generator builds a separate entry object and derives its unwind data.
+JIT_HAS_UNWIND = bool(glob(
+    ["Tools/jit/_dwarf.py"],
+    allow_empty = True,
+))
+
+# Generate the stencils with the host Python and the target's headers.
+[
+    genrule(
+        name = "cpython_jit_stencils",
+        srcs = glob([
+            "Include/**",
+            "Python/**/*.h",
+            "Python/**/*.inc",
+            "Tools/jit/**",
+        ], allow_empty = True) + [
+            ":pyconfig_h",
+            "//bazel:jit_extra_headers.json",
+            "@cpython//python/private:cpython_jit.py",
+            "@llvm//runtimes/glibc:glibc_headers_include_search_directory",
+            "@kernel_headers//:kernel_headers_directory",
+        ],
+        tools = [
+            ":cpython_jit_llvm_clang",
+            ":cpython_jit_llvm_multicall",
+            ":cpython_jit_llvm_objdump",
+            ":cpython_jit_llvm_readobj",
+            ":cpython_jit_llvm_resource_dir",
+            "@python3_14//:python",
+        ],
+        outs = [
+            "cpython_jit/jit_stencils.h",
+            "cpython_jit/jit_stencils_target.h",
+        ] + ([
+            "cpython_jit/jit_shim.pic.o",
+            "cpython_jit/jit_unwind_info.h",
+            "cpython_jit/jit_unwind_info_target.h",
+        ] if JIT_HAS_UNWIND else []),
+        cmd = """        $(location @python3_14//:python) $(location @cpython//python/private:cpython_jit.py) \
+                --script $(location Tools/jit/build.py) \
+                --output $(@D)/cpython_jit \
+                --pyconfig $(location :pyconfig_h) \
+                --tools $$(dirname $(location :cpython_jit_llvm_clang)) \
+                --glibc $(location @llvm//runtimes/glibc:glibc_headers_include_search_directory) \
+                --kernel $(location @kernel_headers//:kernel_headers_directory) \
+                --resource $(location :cpython_jit_llvm_resource_dir) \
+                --extra-headers $(location //bazel:jit_extra_headers.json) \
+                --target """ + select({
+            ":linux_arm64": "aarch64-unknown-linux-gnu",
+            ":linux_x86_64": "x86_64-unknown-linux-gnu",
+            "//conditions:default": "unsupported-target",
+        }),
+        target_compatible_with = select({
+            ":linux_arm64": [],
+            ":linux_x86_64": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+    )
+    for _ in ([True] if PYTHON_VERSION == "3.15" else [])
+]
+
+[
+    sh_test(
+        name = "cpython_jit_test",
+        srcs = ["@cpython//python/private:cpython_jit_test.sh"],
+        args = [
+            "$(rootpath :python)",
+            "$(rootpath :runtime_pyconfig)",
+        ],
+        data = [
+            ":python",
+            ":runtime_pyconfig",
+        ],
+        target_compatible_with = select({
+            ":cpython_linux_arm64_jit_disabled": ["@platforms//:incompatible"],
+            ":cpython_linux_x86_64_jit_disabled": ["@platforms//:incompatible"],
+            ":linux_arm64": [],
+            ":linux_x86_64": [],
+            "//conditions:default": ["@platforms//:incompatible"],
+        }),
+    )
+    for _ in ([True] if PYTHON_VERSION == "3.15" else [])
+]
 
 CORE_BASE_SOURCES = glob([
     "Objects/*.c",
@@ -592,7 +749,7 @@ COMMON_COPTS = C_STANDARD_COPTS + OPTIMIZATION_COPTS + [
     ],
 })
 
-WINDOWS_REMOTE_DEBUG_COPTS = ["-DPy_REMOTE_DEBUG=1"] if PYTHON_VERSION == "3.14" else []
+WINDOWS_REMOTE_DEBUG_COPTS = ["-DPy_REMOTE_DEBUG=1"] if PYTHON_VERSION in ["3.14", "3.15"] else []
 
 CORE_COPTS = ["-DPy_BUILD_CORE=1"] + COMMON_COPTS + select({
     ":windows_arm64": [
@@ -608,7 +765,7 @@ CORE_COPTS = ["-DPy_BUILD_CORE=1"] + COMMON_COPTS + select({
     "//conditions:default": [],
 })
 
-CEVAL_COPTS = ["-finline-max-stacksize=512"] if PYTHON_VERSION == "3.14" else []
+CEVAL_COPTS = ["-finline-max-stacksize=512"] if PYTHON_VERSION in ["3.14", "3.15"] else []
 
 RUNTIME_MODULE_COPTS = COMMON_COPTS + select({
     ":windows_arm64": ["-DPy_BUILD_CORE=1"],
@@ -620,6 +777,7 @@ BOOTSTRAP_MODULES = declare_cpython_static_modules(
     name = "python_bootstrap_modules",
     version = PYTHON_VERSION,
     module_sources = CPYTHON_MODULE_SOURCES,
+    module_copts = EXTRA_MODULE_COPTS,
     categories = ["bootstrap"],
     copts = RUNTIME_MODULE_COPTS,
     deps = [":headers"],
@@ -629,19 +787,21 @@ STATIC_BOOTSTRAP_MODULES = declare_cpython_static_modules(
     name = "python_static_bootstrap_modules",
     version = PYTHON_VERSION,
     module_sources = CPYTHON_MODULE_SOURCES,
+    module_copts = EXTRA_MODULE_COPTS,
     categories = ["bootstrap"],
     copts = COMMON_COPTS,
     deps = [":bootstrap_headers"],
 )
 
 SHARED_MODULE_NAMES = ["_testcapi"] + (
-    ["_asyncio"] if PYTHON_VERSION == "3.14" else []
+    ["_asyncio"] if PYTHON_VERSION in ["3.14", "3.15"] else []
 )
 
 STATIC_MODULES = declare_cpython_static_modules(
     name = "python_static_modules",
     version = PYTHON_VERSION,
     module_sources = CPYTHON_MODULE_SOURCES,
+    module_copts = EXTRA_MODULE_COPTS,
     copts = RUNTIME_MODULE_COPTS,
     deps = [":headers"],
     exclude_modules = SHARED_MODULE_NAMES,
@@ -652,6 +812,7 @@ INSTALL_STATIC_MODULES = declare_cpython_static_modules(
     name = "python_install_static_modules",
     version = PYTHON_VERSION,
     module_sources = CPYTHON_MODULE_SOURCES,
+    module_copts = EXTRA_MODULE_COPTS,
     categories = [
         "bootstrap",
         "bundled",
@@ -685,8 +846,9 @@ cc_library(
 
 cc_library(
     name = "python_core_no_frozen",
-    srcs = CORE_SOURCES,
+    srcs = CORE_SOURCES + CPYTHON_JIT_SOURCES,
     copts = CORE_COPTS,
+    includes = ["cpython_jit"],
     deps = [
         ":headers",
         ":python_ceval",
@@ -708,8 +870,9 @@ cc_library(
 
 cc_library(
     name = "python_bootstrap_core_no_frozen",
-    srcs = BOOTSTRAP_CORE_SOURCES,
+    srcs = BOOTSTRAP_CORE_SOURCES + CPYTHON_JIT_SOURCES,
     copts = CORE_COPTS,
+    includes = ["cpython_jit"],
     deps = [
         ":bootstrap_headers",
         ":bootstrap_pyconfig_contract",
@@ -722,7 +885,7 @@ cc_test(
     name = "libffi_complex_test",
     srcs = ["@cpython//python/private/libffi:complex_test.c"],
     deps = ["@cpython_libffi//:libffi"],
-    tags = [] if PYTHON_VERSION == "3.14" else ["manual"],
+    tags = [] if PYTHON_VERSION in ["3.14", "3.15"] else ["manual"],
     target_compatible_with = select({
         ":windows_arm64": ["@platforms//:incompatible"],
         ":windows_x86_64": ["@platforms//:incompatible"],
@@ -734,21 +897,21 @@ cc_test(
     name = "libffi_call_test",
     srcs = ["@cpython//python/private/libffi:call_test.c"],
     deps = ["@cpython_libffi//:libffi"],
-    tags = [] if PYTHON_VERSION == "3.14" else ["manual"],
+    tags = [] if PYTHON_VERSION in ["3.14", "3.15"] else ["manual"],
 )
 
 cc_test(
     name = "libffi_closure_test",
     srcs = ["@cpython//python/private/libffi:closure_test.c"],
     deps = ["@cpython_libffi//:libffi"],
-    tags = [] if PYTHON_VERSION == "3.14" else ["manual"],
+    tags = [] if PYTHON_VERSION in ["3.14", "3.15"] else ["manual"],
 )
 
 cc_test(
     name = "libffi_seh_test",
     srcs = ["@cpython//python/private/libffi:seh_test.c"],
     deps = ["@cpython_libffi//:libffi"],
-    tags = [] if PYTHON_VERSION == "3.14" else ["manual"],
+    tags = [] if PYTHON_VERSION in ["3.14", "3.15"] else ["manual"],
     target_compatible_with = select({
         ":windows_arm64": [],
         ":windows_x86_64": [],
@@ -808,7 +971,7 @@ FROZEN_MODULES = {
     "Python/frozen_modules/site.h": ("site", "Lib/site.py"),
     "Python/frozen_modules/stat.h": ("stat", "Lib/stat.py"),
     "Python/frozen_modules/zipimport.h": ("zipimport", "Lib/zipimport.py"),
-}
+} | EXTRA_FROZEN_MODULES
 
 [
     run_binary(
@@ -903,6 +1066,77 @@ cc_library(
         ":python_core_no_frozen",
         INSTALL_STATIC_MODULES.library,
     ],
+    visibility = ["//visibility:private"],
+)
+
+# Bazel adds runfiles rpaths, while these paths also work when a runtime or
+# install tree is moved away from Bazel's output directory.
+PYTHON_ADJACENT_RPATH = select({
+    ":darwin_arm64": ["-Wl,-rpath,@loader_path"],
+    ":darwin_x86_64": ["-Wl,-rpath,@loader_path"],
+    ":linux_arm64": ["-Wl,-rpath,$$ORIGIN"],
+    ":linux_x86_64": ["-Wl,-rpath,$$ORIGIN"],
+    "//conditions:default": [],
+})
+PYTHON_INSTALL_RPATH = select({
+    ":darwin_arm64": ["-Wl,-rpath,@loader_path/../lib"],
+    ":darwin_x86_64": ["-Wl,-rpath,@loader_path/../lib"],
+    ":linux_arm64": ["-Wl,-rpath,$$ORIGIN/../lib"],
+    ":linux_x86_64": ["-Wl,-rpath,$$ORIGIN/../lib"],
+    "//conditions:default": [],
+})
+
+# Keep the POSIX interpreter and native clients on the same shared CPython
+# instance. The library lives beside runtime/python and keeps a stable soname.
+PYTHON_POSIX_SHARED_NAME = select({
+    ":darwin_arm64": "libpython{}.dylib".format(PYTHON_VERSION),
+    ":darwin_x86_64": "libpython{}.dylib".format(PYTHON_VERSION),
+    "//conditions:default": "libpython{}.so".format(PYTHON_VERSION),
+})
+
+PYTHON_POSIX_SHARED_LINKOPTS = PLATFORM_LINKOPTS + select({
+    ":darwin_arm64": ["-Wl,-install_name,@rpath/libpython{}.dylib".format(PYTHON_VERSION)],
+    ":darwin_x86_64": ["-Wl,-install_name,@rpath/libpython{}.dylib".format(PYTHON_VERSION)],
+    ":linux_arm64": ["-Wl,-soname,libpython{}.so".format(PYTHON_VERSION)],
+    ":linux_x86_64": ["-Wl,-soname,libpython{}.so".format(PYTHON_VERSION)],
+    "//conditions:default": [],
+})
+
+cc_shared_library(
+    name = "python_posix_shared",
+    deps = [
+        ":python_core_no_frozen",
+        ":python_frozen",
+        STATIC_MODULES.library,
+    ],
+    shared_lib_name = "runtime/" + PYTHON_POSIX_SHARED_NAME,
+    target_compatible_with = POSIX_TARGET_COMPATIBILITY,
+    user_link_flags = PYTHON_POSIX_SHARED_LINKOPTS,
+)
+
+cc_import(
+    name = "python_posix_shared_import",
+    shared_library = ":python_posix_shared",
+    target_compatible_with = POSIX_TARGET_COMPATIBILITY,
+)
+
+cc_shared_library(
+    name = "python_install_posix_shared",
+    deps = [
+        ":python_core_no_frozen",
+        ":python_frozen",
+        INSTALL_STATIC_MODULES.library,
+    ],
+    shared_lib_name = "install_runtime/" + PYTHON_POSIX_SHARED_NAME,
+    target_compatible_with = POSIX_TARGET_COMPATIBILITY,
+    user_link_flags = PYTHON_POSIX_SHARED_LINKOPTS,
+    visibility = ["//visibility:private"],
+)
+
+cc_import(
+    name = "python_install_posix_shared_import",
+    shared_library = ":python_install_posix_shared",
+    target_compatible_with = POSIX_TARGET_COMPATIBILITY,
     visibility = ["//visibility:private"],
 )
 
@@ -1136,6 +1370,7 @@ cc_binary(
     ],
     linkopts = VENV_LAUNCHER_LINKOPTS + ["$(location :venvlauncher_resource)"],
     local_defines = VENV_LAUNCHER_CONSOLE_DEFINES,
+    tags = ["manual"],
     target_compatible_with = WINDOWS_TARGET_COMPATIBILITY,
 )
 
@@ -1155,6 +1390,16 @@ cc_binary(
         "$(location :venvwlauncher_resource)",
     ],
     local_defines = VENV_LAUNCHER_WINDOWS_DEFINES,
+    tags = ["manual"],
+    target_compatible_with = WINDOWS_TARGET_COMPATIBILITY,
+)
+
+windows_launchers(
+    name = "venv_launchers",
+    srcs = [
+        ":runtime_stdlib_inputs/venv/scripts/nt/" + VENV_LAUNCHER_RUNTIME_NAME,
+        ":runtime_stdlib_inputs/venv/scripts/nt/" + VENVW_LAUNCHER_RUNTIME_NAME,
+    ],
     target_compatible_with = WINDOWS_TARGET_COMPATIBILITY,
 )
 
@@ -1180,8 +1425,7 @@ NATIVE_TEST_PROGRAMS = native_test_programs(
         ],
         "//conditions:default": [
             ":headers",
-            ":python_frozen",
-            ":python_runtime_core",
+            ":python_posix_shared_import",
         ],
     }),
     linkopts = PLATFORM_LINKOPTS + select({
@@ -1206,14 +1450,8 @@ copy_to_directory(
         ":darwin_x86_64": SHARED_EXTENSIONS.darwin_x86_64,
         ":linux_arm64": SHARED_EXTENSIONS.linux_arm64,
         ":linux_x86_64": SHARED_EXTENSIONS.linux_x86_64,
-        ":windows_arm64": SHARED_EXTENSIONS.windows + [
-            ":runtime_stdlib_inputs/venv/scripts/nt/" + VENV_LAUNCHER_RUNTIME_NAME,
-            ":runtime_stdlib_inputs/venv/scripts/nt/" + VENVW_LAUNCHER_RUNTIME_NAME,
-        ],
-        ":windows_x86_64": SHARED_EXTENSIONS.windows + [
-            ":runtime_stdlib_inputs/venv/scripts/nt/" + VENV_LAUNCHER_RUNTIME_NAME,
-            ":runtime_stdlib_inputs/venv/scripts/nt/" + VENVW_LAUNCHER_RUNTIME_NAME,
-        ],
+        ":windows_arm64": SHARED_EXTENSIONS.windows + [":venv_launchers"],
+        ":windows_x86_64": SHARED_EXTENSIONS.windows + [":venv_launchers"],
     }),
     out = "runtime/Lib",
     root_paths = [
@@ -1301,8 +1539,7 @@ PYTHON_RUNTIME_DEPS = select({
     ],
     "//conditions:default": [
         ":headers",
-        ":python_frozen",
-        ":python_runtime_core",
+        ":python_posix_shared_import",
     ],
 })
 
@@ -1321,7 +1558,7 @@ cc_binary(
     copts = CORE_COPTS,
     data = PYTHON_RUNTIME_DATA + BUILD_METADATA.runtime_data,
     deps = PYTHON_RUNTIME_DEPS,
-    linkopts = PYTHON_LINKOPTS + select({
+    linkopts = PYTHON_LINKOPTS + PYTHON_ADJACENT_RPATH + select({
         ":windows_arm64": [
             "/NODEFAULTLIB:" + PYTHON_IMPORT_LIBRARY,
             "$(location :python_exe_resource)",
@@ -1354,11 +1591,10 @@ cc_binary(
         ],
         "//conditions:default": [
             ":headers",
-            ":python_frozen",
-            ":python_install_runtime_core",
+            ":python_install_posix_shared_import",
         ],
     }),
-    linkopts = PYTHON_LINKOPTS + select({
+    linkopts = PYTHON_LINKOPTS + PYTHON_INSTALL_RPATH + select({
         ":windows_arm64": [
             "/NODEFAULTLIB:" + PYTHON_IMPORT_LIBRARY,
             "$(location :python_exe_resource)",
@@ -1396,6 +1632,48 @@ alias(
     actual = ":runtime/python",
 )
 
+# Preserve the third-party copyright notices along with Zstandard's own license.
+# These files come from the same checksum-pinned source used for the build.
+ZSTD_NOTICE_SOURCES = [
+    ("divsufsort", "lib/dictBuilder/divsufsort.c"),
+    ("threading", "lib/common/threading.c"),
+    ("xxhash", "lib/common/xxhash.c"),
+]
+
+[
+    run_binary(
+        name = "zstd_" + name + "_license",
+        srcs = ["@cpython_zstd//:" + path],
+        outs = ["zstd-notices/" + name + ".txt"],
+        args = [
+            "$(execpath @cpython_zstd//:{})".format(path),
+            "$(execpath zstd-notices/{}.txt)".format(name),
+        ],
+        tool = "@cpython//python/private:extract_c_license",
+    )
+    for name, path in ZSTD_NOTICE_SOURCES
+    if PYTHON_VERSION in ["3.14", "3.15"]
+]
+
+ZSTD_LICENSE_INPUTS = ["@cpython_zstd//:LICENSE"] + [
+    ":zstd_" + name + "_license"
+    for name, _ in ZSTD_NOTICE_SOURCES
+]
+
+[
+    run_binary(
+        name = "zstd_license",
+        srcs = ZSTD_LICENSE_INPUTS,
+        outs = ["zstd-LICENSE.txt"],
+        args = ["$(execpath zstd-LICENSE.txt)"] + [
+            "$(execpath {})".format(license_file)
+            for license_file in ZSTD_LICENSE_INPUTS
+        ],
+        tool = "@cpython//python/private:concat_files",
+    )
+    for _ in ([True] if PYTHON_VERSION in ["3.14", "3.15"] else [])
+]
+
 WINDOWS_LICENSE_INPUTS = [
     "LICENSE",
     "PC/crtlicense.txt",
@@ -1404,6 +1682,16 @@ WINDOWS_LICENSE_INPUTS = [
     "@openssl//:LICENSE.txt",
     "@xz//:COPYING",
     "@zlib//:LICENSE",
+] + ([":zstd_license"] if PYTHON_VERSION in ["3.14", "3.15"] else [])
+
+[
+    copy_file(
+        name = "install_posix_zstd_license",
+        src = ":zstd_license",
+        out = "install_metadata/posix/zstd-LICENSE.txt",
+        target_compatible_with = POSIX_TARGET_COMPATIBILITY,
+    )
+    for _ in ([True] if PYTHON_VERSION in ["3.14", "3.15"] else [])
 ]
 
 run_binary(
@@ -1422,10 +1710,8 @@ cpython_install_tree(
     version = PYTHON_VERSION,
     extensions = SHARED_EXTENSIONS,
     install_metadata = BUILD_METADATA.install_data,
-    windows_venv_launchers = [
-        ":runtime_stdlib_inputs/venv/scripts/nt/" + VENV_LAUNCHER_RUNTIME_NAME,
-        ":runtime_stdlib_inputs/venv/scripts/nt/" + VENVW_LAUNCHER_RUNTIME_NAME,
-    ],
+    posix_extra_licenses = [":install_posix_zstd_license"] if PYTHON_VERSION in ["3.14", "3.15"] else [],
+    windows_venv_launchers = [":venv_launchers"],
 )
 
 cpython_install_only(
@@ -1527,3 +1813,8 @@ upstream_regrtests(
     test_data = [":source_build_test_data"],
     version = PYTHON_VERSION,
 )
+
+# Expose source inputs for downstream native extensions and regression tests.
+exports_files(["Objects/typeobject.c", "Lib/ntpath.py"])
+filegroup(name = "headers_and_objects", srcs = glob(["Include/**", "Objects/**"]))
+filegroup(name = "source_tree", srcs = glob(["**"]))

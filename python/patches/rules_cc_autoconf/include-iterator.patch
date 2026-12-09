@@ -1,0 +1,8 @@
+--- a/autoconf/private/checker/debug_logger.h
++++ b/autoconf/private/checker/debug_logger.h
+@@ -3,4 +3,5 @@
+ #include <algorithm>
+ #include <cstdlib>
+ #include <iostream>
++#include <iterator>
+ #include <string>
