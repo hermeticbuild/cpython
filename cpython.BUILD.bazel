@@ -15,6 +15,7 @@ load("@cpython//python/private:pyconfig.bzl", "pyconfig")
 load("@cpython//python/private:shared_extensions.bzl", "shared_extensions")
 load("@cpython//python/private:test_programs.bzl", "native_test_programs")
 load("@cpython//python/private:upstream_tests.bzl", "upstream_regrtests")
+load("@cpython//python/private:windows_crt.bzl", "windows_launchers")
 load("@cpython//python/private:windows_resource.bzl", "windows_resource")
 load("@cpython//python/private/sysconfig:sysconfig.bzl", "cpython_sysconfig", "merge_sysconfig_build_vars")
 load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
@@ -525,8 +526,8 @@ cc_library(
     alias(
         name = "cpython_jit_llvm_" + name,
         actual = select({
-            "@llvm//platforms/config:linux_x86_64": "@cpython_jit_llvm_linux_amd64//:" + target,
-            "@llvm//platforms/config:linux_aarch64": "@cpython_jit_llvm_linux_arm64//:" + target,
+            "@llvm//platforms/config:linux_x86_64": "@llvm-toolchain-minimal-linux-amd64//:" + target,
+            "@llvm//platforms/config:linux_aarch64": "@llvm-toolchain-minimal-linux-arm64//:" + target,
         }),
         tags = ["manual"],
     )
@@ -1369,6 +1370,7 @@ cc_binary(
     ],
     linkopts = VENV_LAUNCHER_LINKOPTS + ["$(location :venvlauncher_resource)"],
     local_defines = VENV_LAUNCHER_CONSOLE_DEFINES,
+    tags = ["manual"],
     target_compatible_with = WINDOWS_TARGET_COMPATIBILITY,
 )
 
@@ -1388,6 +1390,16 @@ cc_binary(
         "$(location :venvwlauncher_resource)",
     ],
     local_defines = VENV_LAUNCHER_WINDOWS_DEFINES,
+    tags = ["manual"],
+    target_compatible_with = WINDOWS_TARGET_COMPATIBILITY,
+)
+
+windows_launchers(
+    name = "venv_launchers",
+    srcs = [
+        ":runtime_stdlib_inputs/venv/scripts/nt/" + VENV_LAUNCHER_RUNTIME_NAME,
+        ":runtime_stdlib_inputs/venv/scripts/nt/" + VENVW_LAUNCHER_RUNTIME_NAME,
+    ],
     target_compatible_with = WINDOWS_TARGET_COMPATIBILITY,
 )
 
@@ -1438,14 +1450,8 @@ copy_to_directory(
         ":darwin_x86_64": SHARED_EXTENSIONS.darwin_x86_64,
         ":linux_arm64": SHARED_EXTENSIONS.linux_arm64,
         ":linux_x86_64": SHARED_EXTENSIONS.linux_x86_64,
-        ":windows_arm64": SHARED_EXTENSIONS.windows + [
-            ":runtime_stdlib_inputs/venv/scripts/nt/" + VENV_LAUNCHER_RUNTIME_NAME,
-            ":runtime_stdlib_inputs/venv/scripts/nt/" + VENVW_LAUNCHER_RUNTIME_NAME,
-        ],
-        ":windows_x86_64": SHARED_EXTENSIONS.windows + [
-            ":runtime_stdlib_inputs/venv/scripts/nt/" + VENV_LAUNCHER_RUNTIME_NAME,
-            ":runtime_stdlib_inputs/venv/scripts/nt/" + VENVW_LAUNCHER_RUNTIME_NAME,
-        ],
+        ":windows_arm64": SHARED_EXTENSIONS.windows + [":venv_launchers"],
+        ":windows_x86_64": SHARED_EXTENSIONS.windows + [":venv_launchers"],
     }),
     out = "runtime/Lib",
     root_paths = [
@@ -1705,10 +1711,7 @@ cpython_install_tree(
     extensions = SHARED_EXTENSIONS,
     install_metadata = BUILD_METADATA.install_data,
     posix_extra_licenses = [":install_posix_zstd_license"] if PYTHON_VERSION in ["3.14", "3.15"] else [],
-    windows_venv_launchers = [
-        ":runtime_stdlib_inputs/venv/scripts/nt/" + VENV_LAUNCHER_RUNTIME_NAME,
-        ":runtime_stdlib_inputs/venv/scripts/nt/" + VENVW_LAUNCHER_RUNTIME_NAME,
-    ],
+    windows_venv_launchers = [":venv_launchers"],
 )
 
 cpython_install_only(

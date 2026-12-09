@@ -174,34 +174,38 @@ generated stencils, and `CPYTHON_3_15_MODULE_COPTS` to a JSON object mapping
 module names to additional compiler-flag arrays. Pass both as Bazel
 `--repo_env` values; the defaults are empty.
 
-The JIT generator runs using a separate host CPython 3.14 and pinned LLVM
-22.1.4 tools and Clang headers. A root module can use `override_repo` to replace
-`cpython_jit_llvm_linux_amd64` and `cpython_jit_llvm_linux_arm64` with its own
-minimal LLVM repositories. The generator reads the LLVM major version from
-the Clang resource directory. The default interpreter toolchain uses LLVM 22.
-The upstream generator warns that LLVM versions other than 21
-are unsupported. JIT builds require a Linux x86-64 or AArch64 execution host;
-the generator selects its tools for the execution architecture. Selecting 3.15
-automatically creates the 3.14 repository for this internal dependency; it
-does not need a separate `use_repo` entry.
+The JIT generator runs on Linux x86-64 or AArch64 with a host CPython 3.14.
+Selecting 3.15 makes the 3.14 repository available automatically. The generator
+uses the host tools and Clang headers from the same hermetic LLVM release as
+the interpreter. It reads the LLVM major version from the Clang resource
+directory. With LLVM 23.1.2, CPython warns that it officially supports LLVM 21.
 
 ### Using the fork as a dependency
 
-Bzlmod applies module overrides only from the root module. When using this
-fork from another workspace, copy the `python/patches` directory from the
-same fork revision into the root workspace and copy the `single_version_override`
-and `archive_override` declarations from this fork's `MODULE.bazel` into the
-root `MODULE.bazel`. The patch labels in those declarations refer to the
-copied files. In particular, the pinned LLVM override and its JIT and PGO
-patches are required for the corresponding features. Add a root
-`bazel_dep(name = "llvm", version = "0.8.8")` and configure the toolchain
-with `--extra_toolchains=@llvm//toolchain:all`; the remaining local toolchain
-settings can be copied from this repository's `.bazelrc`.
+Bzlmod applies overrides only from the root module. Copy the `python/patches`
+directory and the `single_version_override` declarations from this revision
+into your root workspace. The [integration fixture](tests/integration/MODULE.bazel)
+shows the required overrides.
+
+Add `bazel_dep(name = "llvm", version = "0.8.27")` to your root `MODULE.bazel`
+and select the toolchain with `--extra_toolchains=@llvm//toolchain:all`.
+See this repository's `.bazelrc` for the other build settings.
 
 On POSIX platforms the runtime includes a shared libpython next to the Python
-executable. On Linux the pinned LLVM toolchain also supplies the profiling
-runtime and accepts Bazel's `--fdo_optimize` for an LLVM profile; producing
-the training profile and choosing a workload are the consumer's responsibility.
+executable. On Linux, build a profile-guided interpreter with the following
+commands. Replace `train.py` with your workload.
+
+```sh
+profiles=$(mktemp -d)
+LLVM_PROFILE_FILE="$profiles/%m-%p.profraw" bazel run -c opt \
+    --@llvm//config:profile @python3_15//:python -- "$PWD/train.py"
+bazel run @llvm//tools:llvm-profdata -- merge -o "$profiles/train.profdata" "$profiles"/*.profraw
+bazel build -c opt --fdo_optimize="$profiles/train.profdata" @python3_15//:python
+```
+
+The `%m` in the filename keeps the interpreter and shared library profiles
+separate. Use the LLVM profile setting for training because `rules_cc` rejects
+`--fdo_instrument` when Autoconf asks for linker flags.
 
 The LLVM toolchains build each selected CPython release for Linux, macOS, and
 Windows on arm64 and x86_64. Windows targets use the MSVC ABI, the hermetic MSVC

@@ -8,14 +8,6 @@ load("//python/private:versions.bzl", "CPYTHON_RELEASES")
 _BUILD_FILE = Label("//:cpython.BUILD.bazel")
 _LIBFFI_BUILD_FILE = Label("//:libffi.BUILD.bazel")
 _ZSTD_BUILD_FILE = Label("//:zstd.BUILD.bazel")
-_JIT_LLVM_BUILD_FILE = Label("//python/private:jit_llvm.BUILD.bazel")
-
-# CPython 3.15's JIT generator uses LLVM 22. These are host tools for
-# generating stencils, independent of the LLVM toolchain that builds Python.
-_JIT_LLVM_ARCHIVES = {
-    "linux_amd64": "379f4a009e873c7dc0a9ef2593dab44d3da48ee5c4f05db1382f8cd18779d26d",
-    "linux_arm64": "9ddfbca0cd3fdb90b5c8d6bd35729d4769aca39659892ad5e1b1fb83dd272634",
-}
 
 def _pins_impl(ctx):
     ctx.template("update_pins.py", ctx.attr._script, executable = True)
@@ -146,17 +138,6 @@ def _python_impl(module_ctx):
         requested_versions["3.14"] = True
 
     if requested_versions:
-        # Declare both repositories alongside the Python repositories so their
-        # labels resolve even when a consumer selects an older Python version.
-        # Bazel only downloads the archive used by a JIT build.
-        for platform, sha256 in _JIT_LLVM_ARCHIVES.items():
-            http_archive(
-                name = "cpython_jit_llvm_" + platform,
-                build_file = _JIT_LLVM_BUILD_FILE,
-                sha256 = sha256,
-                urls = ["https://github.com/hermeticbuild/hermetic-llvm/releases/download/llvm-22.1.4-1/llvm-toolchain-minimal-22.1.4-{}-musl.tar.zst".format(platform.replace("_", "-"))],
-            )
-
         http_archive(
             name = "cpython_libffi",
             build_file = _LIBFFI_BUILD_FILE,

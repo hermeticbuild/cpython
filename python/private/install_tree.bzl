@@ -65,6 +65,18 @@ def _windows_replacements(version, extensions):
     replacements.update(_extension_replacements(extensions, "DLLs"))
     return replacements
 
+def _vcruntime_dlls_impl(ctx):
+    names = ["vcruntime140.dll", "vcruntime140_1.dll"]
+    dlls = [f for f in ctx.files.redist if f.basename in names]
+    if sorted([f.basename for f in dlls]) != names:
+        fail("Expected exactly one copy of each VC runtime DLL: {}".format(names))
+    return [DefaultInfo(files = depset(dlls))]
+
+_vcruntime_dlls = rule(
+    implementation = _vcruntime_dlls_impl,
+    attrs = {"redist": attr.label(mandatory = True)},
+)
+
 def cpython_install_tree(
         version,
         extensions,
@@ -80,10 +92,16 @@ def cpython_install_tree(
             ":python_install_dll",
             ":python_install_import_library",
         ],
-        windows_runtime_libraries = ["@msvc_runtime//:vcruntime_dlls"],
+        windows_runtime_libraries = [":_vcruntime_dlls"],
         windows_license = ":install_windows_license",
         windows_venv_launchers = []):
     """Defines the private staging tree for an install_only archive."""
+    _vcruntime_dlls(
+        name = "_vcruntime_dlls",
+        redist = "@msvc_runtime//:vc_redist",
+        target_compatible_with = ["@platforms//os:windows"],
+        visibility = ["//visibility:private"],
+    )
     posix_marker = "install_inputs/posix/lib/python{}/lib-dynload/.empty".format(version)
     write_file(
         name = "_install_tree_posix_marker",
