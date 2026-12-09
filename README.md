@@ -58,6 +58,9 @@ The supported CPython versions are 3.11 through 3.14 and experimental 3.15. Each
 list the corresponding generated repository in `use_repo` before referring to
 it from a label.
 
+On POSIX platforms the runtime includes a shared libpython next to the Python
+executable.
+
 The LLVM toolchains build each selected CPython release for Linux, macOS, and
 Windows on arm64 and x86_64. Windows targets use the MSVC ABI, the hermetic MSVC
 runtime, and the hermetic Windows SDK supplied by `windows_support`.
