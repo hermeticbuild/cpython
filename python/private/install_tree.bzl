@@ -176,9 +176,7 @@ def cpython_install_tree(
             "$(rlocationpath :install_tree)",
             version,
         ],
-        data = [
-            ":install_tree",
-            "@bazel_tools//tools/bash/runfiles",
-        ],
+        data = [":install_tree"],
+        use_bash_launcher = True,
         visibility = ["//visibility:private"],
     )

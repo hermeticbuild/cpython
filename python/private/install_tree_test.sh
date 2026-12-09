@@ -2,20 +2,6 @@
 
 set -euo pipefail
 
-# --- begin runfiles.bash initialization v3 ---
-set +e
-runfiles_library=bazel_tools/tools/bash/runfiles/runfiles.bash
-# shellcheck disable=SC1090
-source "${RUNFILES_DIR:-/dev/null}/$runfiles_library" 2>/dev/null || \
-  source "$(grep -sm1 "^$runfiles_library " "${RUNFILES_MANIFEST_FILE:-/dev/null}" | cut -f2- -d' ')" 2>/dev/null || \
-  source "$0.runfiles/$runfiles_library" 2>/dev/null || \
-  source "$(grep -sm1 "^$runfiles_library " "$0.runfiles_manifest" | cut -f2- -d' ')" 2>/dev/null || \
-  source "$(grep -sm1 "^$runfiles_library " "$0.exe.runfiles_manifest" | cut -f2- -d' ')" 2>/dev/null || \
-  { echo "cannot find $runfiles_library" >&2; exit 1; }
-unset runfiles_library
-set -e
-# --- end runfiles.bash initialization v3 ---
-
 install_tree="$(rlocation "$1")"
 readonly version="$2"
 
