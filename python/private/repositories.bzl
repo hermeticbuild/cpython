@@ -1,4 +1,10 @@
-"""Repository rule for an official CPython source release."""
+"""Fetch and validate a CPython release or a custom source archive."""
+
+SOURCE_ARCHIVE_VARS = {
+    "3.13": "CPYTHON_3_13_SOURCE_ARCHIVE",
+    "3.14": "CPYTHON_3_14_SOURCE_ARCHIVE",
+    "3.15": "CPYTHON_3_15_SOURCE_ARCHIVE",
+}
 
 _RUNTIME_TZDATA_SHA256 = "9173fde7d80d9018e02a662e168e5a2d04f87c41ea174b139fbef642eda62d10"
 _RUNTIME_TZDATA_STRIP_PREFIX = "tzdata-2026.2/src"
@@ -381,11 +387,20 @@ def _validate_release(repository_ctx, read_patchlevel):
         fail("dedicated venv launcher source does not define EXENAME and use pathcch.h")
 
 def _cpython_source_repository_impl(repository_ctx):
-    repository_ctx.download_and_extract(
-        url = repository_ctx.attr.urls,
-        sha256 = repository_ctx.attr.sha256,
-        stripPrefix = repository_ctx.attr.strip_prefix,
-    )
+    archive_var = SOURCE_ARCHIVE_VARS.get(repository_ctx.attr.minor_version)
+    archive = repository_ctx.getenv(archive_var, "") if archive_var else ""
+    if archive:
+        if not archive.startswith("/"):
+            fail("Set {} to the absolute path of a CPython source tar.gz".format(archive_var))
+        archive_path = repository_ctx.path(archive)
+        repository_ctx.watch(archive_path)
+        repository_ctx.extract(archive_path)
+    else:
+        repository_ctx.download_and_extract(
+            url = repository_ctx.attr.urls,
+            sha256 = repository_ctx.attr.sha256,
+            stripPrefix = repository_ctx.attr.strip_prefix,
+        )
     repository_ctx.download_and_extract(
         url = _RUNTIME_TZDATA_URL,
         output = "Lib",
@@ -395,14 +410,36 @@ def _cpython_source_repository_impl(repository_ctx):
 
     # The bundled tzdata package is runtime data, not an installed distribution.
     repository_ctx.delete("Lib/tzdata.egg-info")
-    for patch in repository_ctx.attr.patches:
-        repository_ctx.patch(patch, strip = 1)
-    read_patchlevel = repository_ctx.attr.minor_version == "3.15"
+    custom_source = bool(archive) or repository_ctx.attr.pinned_source
+    if not custom_source:
+        # These patches target the exact bundled release.
+        for patch in repository_ctx.attr.patches:
+            repository_ctx.patch(patch, strip = 1)
+    read_patchlevel = custom_source or repository_ctx.attr.minor_version == "3.15"
     _validate_release(repository_ctx, read_patchlevel)
     _write_module_sources(repository_ctx)
     repository_ctx.symlink(repository_ctx.attr.build_file, "BUILD.bazel")
     repository_ctx.file("Modules/Setup.local", "")
     repository_ctx.file("pybuilddir.txt", ".")
+    extra_frozen = {}
+    if repository_ctx.attr.minor_version == "3.15":
+        raw_frozen = (
+            repository_ctx.attr.extra_frozen_modules_json if repository_ctx.attr.pinned_source else
+            repository_ctx.os.environ.get("CPYTHON_3_15_EXTRA_FROZEN_MODULES", "{}")
+        )
+        extra_frozen = json.decode(raw_frozen)
+        if type(extra_frozen) != "dict":
+            fail("CPYTHON_3_15_EXTRA_FROZEN_MODULES must be a JSON object")
+
+        # The 3.15 release freezes linecache. Earlier snapshots did not.
+        if '#include "frozen_modules/linecache.h"' in repository_ctx.read("Python/frozen.c"):
+            extra_frozen.setdefault("Python/frozen_modules/linecache.h", ["linecache", "Lib/linecache.py"])
+        for output, recipe in extra_frozen.items():
+            if (type(output) != "string" or not output.startswith("Python/frozen_modules/") or
+                not output.endswith(".h") or ".." in output or type(recipe) != "list" or
+                len(recipe) != 2 or type(recipe[0]) != "string" or type(recipe[1]) != "string"):
+                fail("invalid extra frozen module recipe: {}".format(repr(output)))
+    repository_ctx.file("bazel/extra_frozen_modules.bzl", "EXTRA_FROZEN_MODULES = {}\n".format(repr(extra_frozen)))
     release = repository_ctx.attr.release
     release_level = repository_ctx.attr.release_level
     micro = repository_ctx.attr.micro
@@ -484,12 +521,22 @@ def _cpython_source_repository_impl(repository_ctx):
     )
     repository_ctx.file(
         "bazel/BUILD.bazel",
-        "exports_files([\"module_sources.bzl\", \"release.bzl\"])\n",
+        "exports_files([\"module_sources.bzl\", \"release.bzl\", \"extra_frozen_modules.bzl\"])\n",
+    )
+
+    # Local archives and 3.15 build settings can vary between machines.
+    return repository_ctx.repo_metadata(
+        reproducible = not archive and (repository_ctx.attr.minor_version != "3.15" or repository_ctx.attr.pinned_source),
     )
 
 cpython_source_repository = repository_rule(
     implementation = _cpython_source_repository_impl,
+    environ = [
+        "CPYTHON_3_15_EXTRA_FROZEN_MODULES",
+    ],
     attrs = {
+        "extra_frozen_modules_json": attr.string(default = "{}"),
+        "pinned_source": attr.bool(),
         "build_details_schema": attr.string(),
         "build_file": attr.label(
             allow_single_file = True,

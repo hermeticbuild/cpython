@@ -58,6 +58,49 @@ The supported CPython versions are 3.11 through 3.14 and experimental 3.15. Each
 list the corresponding generated repository in `use_repo` before referring to
 it from a label.
 
+## Custom CPython 3.13, 3.14 and 3.15 sources
+
+Select the minor version with `python.version` and expose the corresponding
+repository with `use_repo`. Version 3.15 is experimental and defaults to
+3.15.0a5. To build a local commit, put the source files at the root of a
+tar archive. For example, with the 3.13 repository enabled, run these
+commands from the consuming workspace.
+
+```sh
+archive=$(mktemp -d)/source.tar.gz
+git -C /path/to/cpython archive --format=tar.gz -o "$archive" 3.13
+bazel run --repo_env="CPYTHON_3_13_SOURCE_ARCHIVE=$archive" @python3_13//:python -- -V
+```
+
+For 3.14 or 3.15, replace `3_13` in both the variable and the label with
+`3_14` or `3_15`. The build checks the major and minor versions and reads
+the full release from `Include/patchlevel.h`. Custom archives skip patches
+that apply only to the bundled releases.
+
+A consuming root module can instead select a checksum-pinned source archive:
+
+```starlark
+python = use_extension("@cpython//python:extensions.bzl", "python")
+python.version(version = "3.15")
+python.source(
+    version = "3.15",
+    urls = ["https://example.com/python-source.tar.gz"],
+    sha256 = "<64 lowercase hexadecimal characters>",
+    strip_prefix = "python-source",
+)
+use_repo(python, "python3_15")
+```
+
+Only the root module may select a source archive. It must also request the
+matching Python version. A local archive overrides the URL for that version.
+
+Custom source trees can request additional frozen modules using
+`--repo_env=CPYTHON_3_15_EXTRA_FROZEN_MODULES=<json>`, where the JSON object maps
+an output path under `Python/frozen_modules/` to a two-element array of the
+module name and source path. For example,
+`{"Python/frozen_modules/example.h":["example","Lib/example.py"]}`.
+The default is an empty object. Pass the JSON as a single shell argument.
+
 On POSIX platforms the runtime includes a shared libpython next to the Python
 executable.
 

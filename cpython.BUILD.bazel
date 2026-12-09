@@ -2,6 +2,7 @@ load("@bazel_lib//lib:copy_file.bzl", "copy_file")
 load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@bazel_lib//lib:run_binary.bzl", "run_binary")
 load("@cpython//python/private:build_metadata.bzl", "cpython_build_metadata")
+load("//bazel:extra_frozen_modules.bzl", "EXTRA_FROZEN_MODULES")
 load("@cpython//python/private:bundled_libraries.bzl", "bundled_libraries")
 load("@cpython//python/private:deepfreeze.bzl", "deepfreeze_sources")
 load("@cpython//python/private:install_only.bzl", "cpython_install_only")
@@ -818,7 +819,7 @@ FROZEN_MODULES = {
     "Python/frozen_modules/site.h": ("site", "Lib/site.py"),
     "Python/frozen_modules/stat.h": ("stat", "Lib/stat.py"),
     "Python/frozen_modules/zipimport.h": ("zipimport", "Lib/zipimport.py"),
-}
+} | EXTRA_FROZEN_MODULES
 
 [
     run_binary(
