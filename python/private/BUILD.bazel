@@ -22,6 +22,7 @@ exports_files([
     "test_programs.bzl",
     "upstream_test.sh",
     "upstream_tests.bzl",
+    "update_pins.py",
     "versions.bzl",
     "windows_bootstrap_support.c",
     "windows_resource.bzl",

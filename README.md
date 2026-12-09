@@ -60,9 +60,38 @@ it from a label.
 
 ## Custom CPython 3.13, 3.14 and 3.15 sources
 
-Select the minor version with `python.version` and expose the corresponding
-repository with `use_repo`. Version 3.15 is experimental and defaults to
-3.15.0a5. To build a local commit, put the source files at the root of a
+### Pin Git branches
+
+Select a remote and a lockfile in the root `MODULE.bazel`. Use the same
+remote for all versions that specify a branch. Versions without a branch
+still use the bundled release or a custom archive.
+
+```starlark
+python = use_extension("@cpython//python:extensions.bzl", "python")
+python.git(
+    remote = "https://github.com/python/cpython.git",
+    lockfile = "//:cpython.lock.json",
+)
+python.version(version = "3.13", branch = "3.13")
+python.version(version = "3.14", branch = "3.14")
+use_repo(python, "cpython_pins", "python3_13", "python3_14")
+```
+
+Export `cpython.lock.json` in the root `BUILD.bazel` with
+`exports_files(["cpython.lock.json"])`. Run `bazel run @cpython_pins//:update`
+to create or refresh the file. Review and commit the resulting map of branch
+names to full Git commit IDs. The updater uses Git and Python 3 on the host.
+It leaves the file unchanged if any branch is missing.
+
+Normal builds fetch only the locked commits. They need Git and read access
+to the remote on a cache miss. A missing pin fails the build. A branch can
+move without changing the build until you run the updater. For a given
+version, select either a Git branch or a `python.source` archive.
+
+### Use an archive
+
+Version 3.15 is experimental and defaults to 3.15.0a5. To override a Git
+pin or a release locally, put the source files at the root of a
 tar archive. For example, with the 3.13 repository enabled, run these
 commands from the consuming workspace.
 
@@ -74,7 +103,7 @@ bazel run --repo_env="CPYTHON_3_13_SOURCE_ARCHIVE=$archive" @python3_13//:python
 
 For 3.14 or 3.15, replace `3_13` in both the variable and the label with
 `3_14` or `3_15`. The build checks the major and minor versions and reads
-the full release from `Include/patchlevel.h`. Custom archives skip patches
+the full release from `Include/patchlevel.h`. Custom archives and Git commits skip patches
 that apply only to the bundled releases.
 
 A consuming root module can instead select a checksum-pinned source archive:

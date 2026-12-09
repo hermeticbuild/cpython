@@ -1,4 +1,6 @@
-"""Fetch and validate a CPython release or a custom source archive."""
+"""Fetch and validate a CPython release, Git commit or source archive."""
+
+load("@bazel_tools//tools/build_defs/repo:git_worker.bzl", "git_repo")
 
 SOURCE_ARCHIVE_VARS = {
     "3.13": "CPYTHON_3_13_SOURCE_ARCHIVE",
@@ -395,6 +397,14 @@ def _cpython_source_repository_impl(repository_ctx):
         archive_path = repository_ctx.path(archive)
         repository_ctx.watch(archive_path)
         repository_ctx.extract(archive_path)
+    elif repository_ctx.attr.remote:
+        commit = repository_ctx.attr.commit
+        if len(commit) not in [40, 64] or commit.lstrip("0123456789abcdef"):
+            fail("Missing or invalid Git pin for Python {}. Run bazel run @cpython_pins//:update".format(repository_ctx.attr.minor_version))
+        checkout = git_repo(repository_ctx, str(repository_ctx.path(".")))
+        if checkout.commit != commit:
+            fail("Git checked out {} instead of {}".format(checkout.commit, commit))
+        repository_ctx.delete(".git")
     else:
         repository_ctx.download_and_extract(
             url = repository_ctx.attr.urls,
@@ -418,7 +428,7 @@ def _cpython_source_repository_impl(repository_ctx):
     read_patchlevel = custom_source or repository_ctx.attr.minor_version == "3.15"
     _validate_release(repository_ctx, read_patchlevel)
     _write_module_sources(repository_ctx)
-    repository_ctx.symlink(repository_ctx.attr.build_file, "BUILD.bazel")
+    repository_ctx.template("BUILD.bazel", repository_ctx.attr.build_file, executable = False)
     repository_ctx.file("Modules/Setup.local", "")
     repository_ctx.file("pybuilddir.txt", ".")
     extra_frozen = {}
@@ -569,6 +579,15 @@ cpython_source_repository = repository_rule(
         "jit_extra_headers": attr.string_list(),
         "module_copts_json": attr.string(default = "{}"),
         "pinned_source": attr.bool(),
+        "remote": attr.string(),
+        "commit": attr.string(),
+        # Bazel's git_repo helper also reads these git_repository defaults.
+        "branch": attr.string(),
+        "tag": attr.string(),
+        "shallow_since": attr.string(),
+        "init_submodules": attr.bool(),
+        "recursive_init_submodules": attr.bool(),
+        "verbose": attr.bool(),
         "build_details_schema": attr.string(),
         "build_file": attr.label(
             allow_single_file = True,
