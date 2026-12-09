@@ -88,6 +88,31 @@ to the remote on a cache miss. A missing pin fails the build. A branch can
 move without changing the build until you run the updater. For a given
 version, select either a Git branch or a `python.source` archive.
 
+### Try a local checkout or a pushed branch
+
+For versions configured with Git, use these flags for one build. Each command
+leaves the module and lockfile alone. Omit the flags to use the pin again.
+
+```sh
+# Build the commit at HEAD in a local checkout.
+bazel run --repo_env="CPYTHON_3_13_GIT_REPO=$HOME/src/cpython" @python3_13//:python -- -VV
+
+# Build a branch from the configured remote.
+bazel run --repo_env=CPYTHON_3_13_GIT_REF=my-branch @python3_13//:python -- -VV
+
+# Build a different local branch without switching your checkout.
+bazel run --repo_env="CPYTHON_3_13_GIT_REPO=$HOME/src/cpython" \
+    --repo_env=CPYTHON_3_13_GIT_REF=my-branch @python3_13//:python -- -VV
+```
+
+Use an absolute path for `GIT_REPO`. Bazel watches the local branch and
+ignores uncommitted edits. `GIT_REF` accepts a branch name or full commit ID.
+Bazel can reuse a cached remote branch. To refresh it, run
+`bazel fetch --force --repo=@python3_13 --repo_env=CPYTHON_3_13_GIT_REF=my-branch`
+before rebuilding. For other versions, change both occurrences of `3_13`
+to `3_14` or `3_15`. The 3.15 build still uses the selected 3.14 host.
+An explicit `SOURCE_ARCHIVE` takes precedence over Git.
+
 ### Use an archive
 
 Version 3.15 is experimental and defaults to 3.15.0a5. To override a Git

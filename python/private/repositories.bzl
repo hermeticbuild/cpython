@@ -388,6 +388,29 @@ def _validate_release(repository_ctx, read_patchlevel):
     elif "#ifndef EXENAME" not in venv_launcher or "<pathcch.h>" not in venv_launcher:
         fail("dedicated venv launcher source does not define EXENAME and use pathcch.h")
 
+def is_git_commit(value):
+    """Return whether value is a full lowercase Git object ID."""
+    return len(value) in [40, 64] and not value.lstrip("0123456789abcdef")
+
+def _watch_local_branch(ctx, branch):
+    # Ask Git for the paths because linked worktrees share branch refs but
+    # have separate HEAD files. A branch can move between loose and packed refs.
+    git = ["git", "-C", ctx.attr.remote]
+    paths = ["packed-refs", "reftable/tables.list"]
+    if branch == "HEAD":
+        paths.append("HEAD")
+        symbolic = ctx.execute(git + ["symbolic-ref", "--quiet", "HEAD"])
+        if not symbolic.return_code:
+            paths.append(symbolic.stdout.strip())
+    else:
+        paths.append("refs/heads/" + branch)
+    args = [arg for path in paths for arg in ["--git-path", path]]
+    result = ctx.execute(git + ["rev-parse", "--path-format=absolute"] + args)
+    if result.return_code:
+        fail("Cannot read local Git checkout: " + result.stderr)
+    for path in result.stdout.strip().splitlines():
+        ctx.watch(path)
+
 def _cpython_source_repository_impl(repository_ctx):
     archive_var = SOURCE_ARCHIVE_VARS.get(repository_ctx.attr.minor_version)
     archive = repository_ctx.getenv(archive_var, "") if archive_var else ""
@@ -399,10 +422,17 @@ def _cpython_source_repository_impl(repository_ctx):
         repository_ctx.extract(archive_path)
     elif repository_ctx.attr.remote:
         commit = repository_ctx.attr.commit
-        if len(commit) not in [40, 64] or commit.lstrip("0123456789abcdef"):
+        branch = repository_ctx.attr.branch
+        if branch:
+            check = repository_ctx.execute(["git", "check-ref-format", "refs/heads/" + branch])
+            if branch.startswith("-") or check.return_code:
+                fail("Invalid Git branch: " + branch)
+            if repository_ctx.attr.remote.startswith("/"):
+                _watch_local_branch(repository_ctx, branch)
+        elif not is_git_commit(commit):
             fail("Missing or invalid Git pin for Python {}. Run bazel run @cpython_pins//:update".format(repository_ctx.attr.minor_version))
         checkout = git_repo(repository_ctx, str(repository_ctx.path(".")))
-        if checkout.commit != commit:
+        if commit and checkout.commit != commit:
             fail("Git checked out {} instead of {}".format(checkout.commit, commit))
         repository_ctx.delete(".git")
     else:
@@ -562,9 +592,9 @@ def _cpython_source_repository_impl(repository_ctx):
         "exports_files([\"module_sources.bzl\", \"release.bzl\", \"extra_frozen_modules.bzl\", \"extra_module_copts.bzl\", \"jit_extra_headers.json\"])\n",
     )
 
-    # Local archives and 3.15 build settings can vary between machines.
+    # Local archives, moving branches and 3.15 build settings can vary between machines.
     return repository_ctx.repo_metadata(
-        reproducible = not archive and (repository_ctx.attr.minor_version != "3.15" or repository_ctx.attr.pinned_source),
+        reproducible = not archive and not repository_ctx.attr.branch and (repository_ctx.attr.minor_version != "3.15" or repository_ctx.attr.pinned_source),
     )
 
 cpython_source_repository = repository_rule(

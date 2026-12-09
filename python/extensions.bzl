@@ -2,7 +2,7 @@
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
 load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
-load("//python/private:repositories.bzl", "SOURCE_ARCHIVE_VARS", "cpython_source_repository")
+load("//python/private:repositories.bzl", "SOURCE_ARCHIVE_VARS", "cpython_source_repository", "is_git_commit")
 load("//python/private:versions.bzl", "CPYTHON_RELEASES")
 
 _BUILD_FILE = Label("//:cpython.BUILD.bazel")
@@ -40,6 +40,22 @@ _pins = repository_rule(
         "_script": attr.label(default = "//python/private:update_pins.py"),
     },
 )
+
+def _git_source(ctx, version, remote, pin):
+    prefix = "CPYTHON_{}_GIT_".format(version.replace(".", "_"))
+    local = ctx.getenv(prefix + "REPO", "")
+    ref = ctx.getenv(prefix + "REF", "")
+    if local:
+        if not local.startswith("/"):
+            fail("Set {}REPO to the absolute path of a Git checkout".format(prefix))
+        remote = local
+        ref = ref or "HEAD"
+
+    # Only an explicit override may select a moving ref. Never interpret an
+    # invalid or missing lockfile entry as a branch.
+    if ref and not is_git_commit(ref):
+        return {"remote": remote, "branch": ref}
+    return {"remote": remote, "commit": ref or pin}
 
 def _python_impl(module_ctx):
     requested_versions = {}
@@ -172,8 +188,6 @@ def _python_impl(module_ctx):
         archive = source or release
         cpython_source_repository(
             name = repository_name,
-            remote = git.remote if branch else "",
-            commit = pins.get(branch, "") if branch else "",
             build_file = _BUILD_FILE,
             build_details_schema = release.build_details_schema or "",
             cache_tag = release.cache_tag,
@@ -202,6 +216,7 @@ def _python_impl(module_ctx):
             extra_frozen_modules_json = source.extra_frozen_modules_json if source else "{}",
             jit_extra_headers = source.jit_extra_headers if source else [],
             module_copts_json = source.module_copts_json if source else "{}",
+            **(_git_source(module_ctx, version, git.remote, pins.get(branch, "")) if branch else {})
         )
 
     root_direct_deps = [
