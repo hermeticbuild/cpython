@@ -53,7 +53,7 @@ alias(
 )
 ```
 
-The supported CPython minor versions are 3.11, 3.12, 3.13, and 3.14. Each
+The supported CPython versions are 3.11 through 3.14 and experimental 3.15. Each
 `python.version` call selects one CPython minor version. A consumer must also
 list the corresponding generated repository in `use_repo` before referring to
 it from a label.

@@ -161,12 +161,17 @@ def bundled_libraries(
             "Modules/expat/xmlparse.c",
             "Modules/expat/xmlrole.c",
             "Modules/expat/xmltok.c",
-        ],
-        hdrs = _EXPAT_HEADERS,
+        ] + native.glob(["Modules/expat/xcs.c"], allow_empty = True),
+        hdrs = _EXPAT_HEADERS + native.glob([
+            "Modules/expat/fallthrough.h",
+            "Modules/expat/hash_table.h",
+            "Modules/expat/memory_sanitizer.h",
+            "Modules/expat/xcs.h",
+        ], allow_empty = True),
         textual_hdrs = [
             "Modules/expat/xmltok_impl.c",
             "Modules/expat/xmltok_ns.c",
-        ],
+        ] + native.glob(["Modules/expat/xcsinc.c"], allow_empty = True),
         deps = [python_headers],
         defines = select({
             "@platforms//os:windows": [
@@ -209,7 +214,7 @@ def bundled_libraries(
         _hacl_library("bundled_hacl_sha2", "SHA2", visibility)
         _hacl_library("bundled_hacl_sha3", "SHA3", visibility)
 
-    if version in ["3.14", "3.14.5"]:
+    if version in ["3.14", "3.14.5", "3.15", "3.15.0"]:
         cc_library(
             name = "bundled_hacl_blake2",
             srcs = [
@@ -255,7 +260,7 @@ def bundled_libraries(
             visibility = visibility,
         )
 
-    if version not in ["3.14", "3.14.5"]:
+    if version not in ["3.14", "3.14.5", "3.15", "3.15.0"]:
         cc_library(
             name = "bundled_blake2",
             hdrs = _BLAKE2_HEADERS,
