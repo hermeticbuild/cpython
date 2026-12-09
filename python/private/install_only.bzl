@@ -9,7 +9,6 @@ def cpython_install_only(version, install_tree = ":install_tree"):
     mtree_spec(
         name = "_install_only_mtree",
         srcs = [install_tree],
-        include_runfiles = False,
         visibility = ["//visibility:private"],
     )
 
